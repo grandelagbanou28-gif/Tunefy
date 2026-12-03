@@ -1472,6 +1472,8 @@ class HomeScreen extends ConsumerStatefulWidget {
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   Timer? _dailyRecoTimer;
   String _lastDailySeed = '';
+  Timer? _greetingTimer;
+  int _greetingBucket = -1;
   final ScrollController _homeScrollController = ScrollController();
   Timer? _scrollSaveDebounce;
   bool _scrollRestoreDone = false;
@@ -1480,6 +1482,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   void initState() {
     super.initState();
     _lastDailySeed = _dailySeed().toString();
+    _greetingBucket = _greetingBucketFor(DateTime.now().hour);
+    // The greeting is computed once per build, so an app left open all day
+    // kept saying "Bonjour" at 20h. Watch the hour bucket instead and repaint
+    // only when it actually changes — cheap, and the label is always right.
+    _greetingTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      final bucket = _greetingBucketFor(DateTime.now().hour);
+      if (bucket != _greetingBucket && mounted) {
+        setState(() => _greetingBucket = bucket);
+      }
+    });
     _homeScrollController.addListener(_maybeSaveScroll);
     // Edge case: if the app stays open past midnight, flip the daily
     // recommendations automatically instead of waiting for a restart.
@@ -1551,9 +1563,32 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   @override
   void dispose() {
     _dailyRecoTimer?.cancel();
+    _greetingTimer?.cancel();
     _scrollSaveDebounce?.cancel();
     _homeScrollController.dispose();
     super.dispose();
+  }
+
+  /// 5-12 morning, 12-18 afternoon, 18-22 evening, night otherwise.
+  static int _greetingBucketFor(int hour) => hour >= 5 && hour < 12
+      ? 0
+      : hour >= 12 && hour < 18
+          ? 1
+          : hour >= 18 && hour < 22
+              ? 2
+              : 3;
+
+  String _greetingFor(AppLocalizations l10n) {
+    switch (_greetingBucket) {
+      case 0:
+        return l10n.goodMorning;
+      case 1:
+        return l10n.goodAfternoon;
+      case 2:
+        return l10n.goodEvening;
+      default:
+        return l10n.goodNight;
+    }
   }
 
   @override
@@ -1775,14 +1810,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final storage = ref.watch(storageServiceProvider);
     final username = ref.watch(usernameProvider);
     final l10n = AppLocalizations.of(context);
-    final hour = DateTime.now().hour;
-    final greeting = hour >= 5 && hour < 12
-        ? l10n.goodMorning
-        : hour >= 12 && hour < 18
-            ? l10n.goodAfternoon
-            : hour >= 18 && hour < 22
-                ? l10n.goodEvening
-                : l10n.goodNight;
+    final greeting = _greetingFor(l10n);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),

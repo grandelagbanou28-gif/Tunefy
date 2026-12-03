@@ -71,10 +71,13 @@ class StreamPrewarmer {
     for (final item in items) {
       if (taken >= limit) break;
       final id = item.videoId;
-      // Metadata seeds (dz_/it_/sp_) are not streamable, and audio results
-      // never need resolving twice.
+      // Metadata seeds (dz_/it_/sp_) carry no YouTube id, but they ARE
+      // streamable now: the title-only path goes through the relay (a
+      // `ytsearch1` search). Warming them is what makes the first tap on a
+      // Deezer-sourced shelf instant instead of paying that ~18 s search at
+      // tap time. They used to be skipped outright, which is why every
+      // catalogue seed waited for its first play.
       if (id == null || id.isEmpty) continue;
-      if (StreamExtractionService.isMetadataSeedId(id)) continue;
       if (item.audioUrl != null && item.audioUrl!.isNotEmpty) continue;
       if (!_queued.add(id)) continue;
       _pending.add(_WarmTask(
