@@ -9,7 +9,6 @@ import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
 import 'package:muzo/models/muzo_item.dart';
 import 'package:muzo/utils/api_constants.dart';
-import 'package:muzo/services/deezer_api_service.dart';
 import 'package:muzo/services/jamendo_api_service.dart';
 import 'package:muzo/services/audius_api_service.dart';
 import 'package:muzo/services/playability_geo_service.dart';
@@ -1551,54 +1550,14 @@ static Future<String?> ensurePlayableUrl(
     return null;
   }
 
-  /// Deezer's 30-second clip — the one audio this network can always fetch.
-  /// French "- Topic" uploads are licensed to a country whitelist that does not
-  /// include Benin, so YouTube answers `UNPLAYABLE`/"Video unavailable" for them
-  /// from here (verified on the PC's own IP) while `cdnt-preview.dzcdn.net`
-  /// answers 200 in two seconds. An extract the user hears beats a full track
-  /// that never starts, and it is the only honest answer when every
-  /// full-track resolver has already said no.
-  /// Public door to the clip, for the one caller that has already exhausted the
-  /// full-length hunt (`ResolvingAudioSource`, after its own retry). Keeping it
-  /// out of [getStreamUrl] matters: the dead-URL retries inside the player call
-  /// that method expecting a full track, and handing them a 30 s extract would
-  /// make them stop looking for audio that does exist.
+  /// Deezer's 30-second clip is NO LONGER served.
+  ///
+  /// It used to be the "audible beats silence" answer when every full-length
+  /// resolver had said no — but a 30s extract that stops mid-chorus reads as a
+  /// broken player, and the user asked for full tracks only. The hook stays so
+  /// the player's last-resort call site keeps compiling and simply declines,
+  /// which lets the queue advance to a track that has real audio.
   static Future<String?> catalogClipUrl(String title, String artist) async {
-    if (title.isEmpty || _isDown('deezer')) return null;
-    final clip = await _quiet(
-        _getDeezerClipUrl(title, _cleanArtist(artist))
-            .timeout(const Duration(seconds: 12)));
-    if (clip != null) {
-      _recordOk('deezer');
-      return clip;
-    }
-    // "No clip for this title" is a content answer, not an outage — same
-    // generous threshold as Saavn, so one artist page cannot park the source.
-    _recordFail('deezer', threshold: 6);
-    return null;
-  }
-
-  static Future<String?> _getDeezerClipUrl(String title, String artist) async {
-    try {
-      final queries = <String>[
-        if (artist.trim().isNotEmpty) '$title ${artist.trim()}',
-        title,
-      ];
-      for (final q in queries) {
-        final tracks = await DeezerApiService().searchTracks(q, limit: 6);
-        for (final t in tracks) {
-          final clip = t.metadata?['dzPreview']?.toString() ?? '';
-          if (clip.isEmpty || !_sameTitle(title, t.title)) continue;
-          final url = await _validatedFallback(clip, 'Deezer');
-          if (url != null) {
-            debugPrint('StreamExtraction: [Deezer] "${t.title}" — 30s clip');
-            return url;
-          }
-        }
-      }
-    } catch (e) {
-      debugPrint('StreamExtraction: [Deezer] $e');
-    }
     return null;
   }
 
@@ -1885,14 +1844,9 @@ static Future<String?> ensurePlayableUrl(
           _quiet(_getAudiusFallbackUrl(title, cleanArtist)
               .timeout(const Duration(seconds: 14)))
         ),
-      // Guarantor of audible sound: Saavn/Jamendo/Audius simply do not carry
-      // most French catalog titles, and this device's IP cannot get YouTube.
-      if (!avoidSources.contains('deezer'))
-        (
-          'deezer',
-          _quiet(_getDeezerClipUrl(title, cleanArtist)
-              .timeout(const Duration(seconds: 12)))
-        ),
+      // NOTE: Deezer is intentionally absent. It only ever answered with a 30s
+      // `dzPreview` extract, which played, stopped mid-chorus and read as a
+      // broken player. Full-length sources only from here on.
     ];
     if (attempts.isEmpty) return null;
 

@@ -194,27 +194,16 @@ class MultiApiService {
     return _fallbackFor(item);
   }
 
-  /// Last-resort stream for a seed YouTube could not match. Sources that
+  /// Last-resort entry for a seed YouTube could not match. Sources that
   /// already hand over a stream answer (Audius/Jamendo/ccMixter/Internet
-  /// Archive full files, Deezer's 30s `metadata.dzPreview`) keep their title
-  /// in the shelf AND audible instead of it vanishing on a dead worker.
-  /// A Deezer clip is flagged `previewOnly`, which makes the player hunt a
-  /// full-length source by title first and use the clip only when all fail.
-  List<MuzoItem> _fallbackFor(MuzoItem item) {
-    final direct = item.audioUrl;
-    if (direct != null && direct.isNotEmpty) return [item];
-    final preview = item.metadata?['dzPreview'];
-    if (preview is! String || preview.isEmpty) return const <MuzoItem>[];
-    return [
-      item.copyWith(
-        audioUrl: preview,
-        metadata: {
-          ...?item.metadata,
-          'previewOnly': true,
-        },
-      ),
-    ];
-  }
+  /// Archive full files) keep their title in the shelf AND audible instead of
+  /// it vanishing on a dead worker.
+  ///
+  /// Deezer's 30s `metadata.dzPreview` is deliberately NOT promoted to
+  /// `audioUrl` any more: the user asked for full tracks only, and a 30s
+  /// extract read as "the song stops by itself". The row is kept visible with
+  /// no stream so the player still hunts a full-length source by id/title.
+  List<MuzoItem> _fallbackFor(MuzoItem item) => [item];
 
   Future<List<MuzoItem>> _safe(
     Future<List<MuzoItem>> Function() fn,

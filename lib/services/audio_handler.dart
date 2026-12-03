@@ -959,17 +959,11 @@ class AudioHandler {
           priority: true,
         );
         if (streamUrl == null) {
-          // No full-length source answered. A catalogue clip still plays, so
-          // the tapped track makes sound instead of being dropped.
-          if (video.metadata?['previewOnly'] == true &&
-              directUrl != null &&
-              directUrl.isNotEmpty) {
-            debugPrint('AudioHandler: $videoId served by catalogue clip');
-            audioUri = Uri.parse(directUrl);
-          } else {
-            debugPrint('AudioHandler: getStreamUrl returned null for $videoId');
-            return null;
-          }
+          // No full-length source answered. A catalogue clip used to play here;
+          // Deezer's 30s extracts are no longer served (see catalogClipUrl), so
+          // decline instead — the queue moves on to a track with real audio.
+          debugPrint('AudioHandler: getStreamUrl returned null for $videoId');
+          return null;
         } else {
           audioUri = Uri.parse(streamUrl);
         }
@@ -1546,9 +1540,10 @@ var safeStart = 0;
       // advances on the empty response, so say which one it skipped.
       onUnresolvable: (id, t) => _announceUnplayable(t),
       onClipServed: (id, t) => _announceClip(t),
-      // The clip travels here so the resolver can fall back to it after the
-      // full-length hunt fails, instead of returning nothing.
-      fallbackUrl: previewOnly ? result.audioUrl : null,
+      // The clip is no longer travelled with: Deezer's 30s previews were cut
+      // from playback, so the resolver never has a short extract to fall back
+      // on and always hunts full-length audio.
+      fallbackUrl: null,
       tag: mediaItem,
     );
   }
@@ -1892,39 +1887,18 @@ class ResolvingAudioSource extends StreamAudioSource {
                       '$videoId via $again');
                 }
               }
-              // Full race failed. A short catalogue clip beats silence: play it
-              // so the track the user tapped always makes sound. Without one,
-              // mark EMPTY so request() stops retrying a hopeless extraction —
-              // the empty response reads as an instant end-of-track, so the
-              // queue moves on by itself.
-              // When the item carries no clip of its own, ask Deezer: French
-              // "- Topic" uploads are licensed to a country list that excludes
-              // Benin, so on this network a whole shelf can come back
-              // UNPLAYABLE while Deezer's preview CDN answers in two seconds.
-              final clip = _clipUrl ??
-                  await StreamExtractionService.catalogClipUrl(
-                      title ?? '', artist ?? '');
-              if (clip != null) {
-                debugPrint('ResolvingAudioSource: $videoId served by '
-                    'catalogue clip after full hunt failed');
-                // Recorded so nothing downstream treats this source as a full
-                // track (no clip-of-a-clip retry, no "download" of an extract).
-                final item = tag;
-                if (item is MediaItem) {
-                  item.extras?['previewOnly'] = true;
-                }
-                _resolvedUrl = clip;
-                onClipServed?.call(videoId, title);
-                return;
-              }
+              // Full race failed. A short catalogue clip used to beat silence
+              // here (Deezer's 30s previews) — those are no longer served, so
+              // mark EMPTY instead: request() stops retrying a hopeless
+              // extraction, the response reads as an instant end-of-track, and
+              // the queue moves on to a track that has real audio.
               debugPrint(
                   'ResolvingAudioSource: no stream resolved for $videoId');
               _resolvedUrl = 'EMPTY';
             })
             .catchError((e) {
               debugPrint('Error pre-resolving track $videoId: $e');
-              final clip = _clipUrl;
-              _resolvedUrl = clip ?? 'EMPTY';
+              _resolvedUrl = 'EMPTY';
             })
             .whenComplete(() {
               _resolveFuture = null;
