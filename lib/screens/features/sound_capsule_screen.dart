@@ -1,27 +1,33 @@
 import 'dart:io';
 import 'dart:ui' as ui;
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+
 import 'package:muzo/l10n/app_localizations.dart';
 import 'package:muzo/services/listening_stats_service.dart';
 import 'package:muzo/services/storage_service.dart';
 import 'package:muzo/utils/format.dart';
 import 'package:muzo/widgets/glass_snackbar.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
 
-const Color hivefyBg = Color(0xFF121212);
-const Color hivefyGreen = Color(0xFF1DDA63);
+// ─── Palette ──────────────────────────────────────────────────────────────
+const Color kCapsuleBg = Color(0xFF121212);
+const Color kCapsuleGreen = Color(0xFF1DDA63);
 
 Color _darkerGreen(Color color, {double darkenFactor = 0.18}) {
   final hsl = HSLColor.fromColor(color);
-  final newLight = (hsl.lightness - darkenFactor).clamp(0.12, 1.0);
-  final newSat = (hsl.saturation + 0.1).clamp(0.0, 1.0);
-  return hsl.withLightness(newLight).withSaturation(newSat).toColor();
+  return hsl
+      .withLightness((hsl.lightness - darkenFactor).clamp(0.12, 1.0))
+      .withSaturation((hsl.saturation + 0.1).clamp(0.0, 1.0))
+      .toColor();
 }
 
+/// "Capsule sonore" — récap mensuel d'écoute (style Wrapped) + carte PNG
+/// partageable. Données 100 % locales (`ListeningStatsService`), rien inventé.
 class SoundCapsuleScreen extends ConsumerStatefulWidget {
   const SoundCapsuleScreen({super.key});
 
@@ -31,23 +37,31 @@ class SoundCapsuleScreen extends ConsumerStatefulWidget {
 
 class _SoundCapsuleScreenState extends ConsumerState<SoundCapsuleScreen> {
   final GlobalKey _shareKey = GlobalKey();
+  final ScrollController _scrollController = ScrollController();
+
   bool _isTitleCollapsed = false;
-  late ScrollController _scrollController;
   int _topLimit = 5;
   bool _busy = false;
+
+  static const _months = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December',
+  ];
+
+  String get _monthYear {
+    final now = DateTime.now();
+    return '${_months[now.month - 1]} ${now.year}';
+  }
 
   @override
   void initState() {
     super.initState();
-    _scrollController = ScrollController()
-      ..addListener(() {
-        final offset = _scrollController.offset;
-        if (offset > 120 && !_isTitleCollapsed) {
-          setState(() => _isTitleCollapsed = true);
-        } else if (offset <= 120 && _isTitleCollapsed) {
-          setState(() => _isTitleCollapsed = false);
-        }
-      });
+    _scrollController.addListener(() {
+      final collapsed = _scrollController.offset > 120;
+      if (collapsed != _isTitleCollapsed) {
+        setState(() => _isTitleCollapsed = collapsed);
+      }
+    });
   }
 
   @override
@@ -56,15 +70,7 @@ class _SoundCapsuleScreenState extends ConsumerState<SoundCapsuleScreen> {
     super.dispose();
   }
 
-  String get _monthYear {
-    final now = DateTime.now();
-    const months = [
-      'January', 'February', 'March', 'April', 'May', 'June',
-      'July', 'August', 'September', 'October', 'November', 'December',
-    ];
-    return '${months[now.month - 1]} ${now.year}';
-  }
-
+  // ─── Share / export PNG ────────────────────────────────────────────────
   Future<File?> _capturePng() async {
     final boundary =
         _shareKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
@@ -77,6 +83,22 @@ class _SoundCapsuleScreenState extends ConsumerState<SoundCapsuleScreen> {
     final file = File('${dir.path}/sound_capsule.png');
     await file.writeAsBytes(byteData.buffer.asUint8List());
     return file;
+  }
+
+  Widget _buildCapsuleCard() {
+    final storage = ref.read(storageServiceProvider);
+    final stats = storage.stats;
+    final topArtists = stats.topArtists(5);
+    final topSongs = stats.topSongs(5);
+    return CapsuleShareCard(
+      username: storage.username ?? 'Listener',
+      monthYear: _monthYear,
+      minutes: stats.minutesThisMonth,
+      songs: stats.songsThisMonth,
+      totalSongs: stats.totalSongs,
+      topArtist: topArtists.isNotEmpty ? topArtists.first.name : '—',
+      topSong: topSongs.isNotEmpty ? topSongs.first.name : '—',
+    );
   }
 
   Future<void> _openShareSheet() async {
@@ -128,22 +150,7 @@ class _SoundCapsuleScreenState extends ConsumerState<SoundCapsuleScreen> {
     );
   }
 
-  Widget _buildCapsuleCard() {
-    final storage = ref.read(storageServiceProvider);
-    final stats = storage.stats;
-    final topArtists = stats.topArtists(5);
-    final topSongs = stats.topSongs(5);
-    return _CapsuleShareCard(
-      username: storage.username ?? 'Listener',
-      monthYear: _monthYear,
-      minutes: stats.minutesThisMonth,
-      songs: stats.songsThisMonth,
-      totalSongs: stats.totalSongs,
-      topArtist: topArtists.isNotEmpty ? topArtists.first.name : '—',
-      topSong: topSongs.isNotEmpty ? topSongs.first.name : '—',
-    );
-  }
-
+  // ─── Build ─────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -151,7 +158,7 @@ class _SoundCapsuleScreenState extends ConsumerState<SoundCapsuleScreen> {
     final stats = storage.stats;
 
     return Scaffold(
-      backgroundColor: hivefyBg,
+      backgroundColor: kCapsuleBg,
       body: ValueListenableBuilder(
         valueListenable: stats.statsListenable,
         builder: (context, box, _) {
@@ -165,26 +172,25 @@ class _SoundCapsuleScreenState extends ConsumerState<SoundCapsuleScreen> {
           return CustomScrollView(
             controller: _scrollController,
             slivers: [
-              _buildAppBar(context, l10n),
+              _buildAppBar(l10n),
               if (!hasStats)
-                _buildEmptyState(context, l10n)
+                _buildEmptyState(l10n)
               else ...[
-                _buildSummary(context, l10n, stats),
-                _buildStatsRow(context, l10n, stats),
-                _buildActivity(context, l10n, stats),
-                _buildTopSelector(context, l10n),
+                _buildSummary(l10n, stats),
+                _buildStatsRow(l10n, stats),
+                _buildActivity(l10n, stats),
+                _buildTopSelector(l10n),
                 if (topArtists.isNotEmpty)
-                  _buildRankSection(context, l10n.yourTopArtists, topArtists),
+                  _rankSection(l10n.yourTopArtists, topArtists),
                 if (topSongs.isNotEmpty)
-                  _buildRankSection(context, l10n.yourTopSongs, topSongs, image: true),
+                  _rankSection(l10n.yourTopSongs, topSongs, image: true),
                 if (topAlbums.isNotEmpty)
-                  _buildRankSection(context, l10n.yourTopAlbums, topAlbums),
+                  _rankSection(l10n.yourTopAlbums, topAlbums),
                 if (lovedAlbums.isNotEmpty)
-                  _buildRankSection(context, l10n.mostLoved, lovedAlbums,
+                  _rankSection(l10n.mostLoved, lovedAlbums,
                       subtitle: l10n.lovedAlbums),
-                if (genres.isNotEmpty)
-                  _buildRankSection(context, l10n.yourTopGenres, genres),
-                _buildShareSection(context, l10n),
+                if (genres.isNotEmpty) _rankSection(l10n.yourTopGenres, genres),
+                _buildShareSection(l10n),
               ],
               const SliverToBoxAdapter(child: SizedBox(height: 100)),
             ],
@@ -194,17 +200,17 @@ class _SoundCapsuleScreenState extends ConsumerState<SoundCapsuleScreen> {
     );
   }
 
-  Widget _buildAppBar(BuildContext context, AppLocalizations l10n) {
+  SliverAppBar _buildAppBar(AppLocalizations l10n) {
     return SliverAppBar(
       pinned: true,
       expandedHeight: 160,
       elevation: 0,
-      backgroundColor: _darkerGreen(hivefyGreen),
+      backgroundColor: _darkerGreen(kCapsuleGreen),
       leading: const BackButton(color: Colors.white),
       flexibleSpace: LayoutBuilder(
         builder: (context, constraints) {
-          final rawCollapse = (constraints.maxHeight - kToolbarHeight) / 80.0;
-          final collapsePercent = rawCollapse.clamp(0.0, 1.0);
+          final collapse =
+              ((constraints.maxHeight - kToolbarHeight) / 80.0).clamp(0.0, 1.0);
           return FlexibleSpaceBar(
             centerTitle: false,
             titlePadding: EdgeInsets.only(
@@ -215,23 +221,14 @@ class _SoundCapsuleScreenState extends ConsumerState<SoundCapsuleScreen> {
             title: AnimatedOpacity(
               duration: const Duration(milliseconds: 200),
               opacity: _isTitleCollapsed ? 1.0 : 0.0,
-              child: Text(
-                l10n.soundCapsule,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 17,
-                  letterSpacing: 0.3,
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
+              child: _title(l10n.soundCapsule, 17, FontWeight.bold),
             ),
             background: Container(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  colors: [_darkerGreen(hivefyGreen), hivefyBg],
+                  colors: [_darkerGreen(kCapsuleGreen), kCapsuleBg],
                 ),
               ),
               child: Padding(
@@ -239,16 +236,8 @@ class _SoundCapsuleScreenState extends ConsumerState<SoundCapsuleScreen> {
                 child: Align(
                   alignment: Alignment.bottomLeft,
                   child: Opacity(
-                    opacity: 0.95 * collapsePercent,
-                    child: Text(
-                      l10n.soundCapsule,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 28,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
+                    opacity: 0.95 * collapse,
+                    child: _title(l10n.soundCapsule, 28, FontWeight.w700),
                   ),
                 ),
               ),
@@ -259,80 +248,75 @@ class _SoundCapsuleScreenState extends ConsumerState<SoundCapsuleScreen> {
     );
   }
 
-  Widget _buildEmptyState(BuildContext context, AppLocalizations l10n) {
+  Text _title(String s, double size, FontWeight weight) => Text(
+        s,
+        style: TextStyle(
+            color: Colors.white,
+            fontWeight: weight,
+            fontSize: size,
+            letterSpacing: 0.4),
+        overflow: TextOverflow.ellipsis,
+      );
+
+  Widget _buildEmptyState(AppLocalizations l10n) {
     return SliverToBoxAdapter(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 60),
         child: Column(
           children: [
-            const Icon(Icons.music_note_rounded, color: hivefyGreen, size: 64),
+            const Icon(Icons.music_note_rounded, color: kCapsuleGreen, size: 64),
             const SizedBox(height: 16),
-            Text(
-              l10n.noStatsYet,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
+            Text(l10n.noStatsYet,
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
-            Text(
-              l10n.listenSomeMusic,
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white54, fontSize: 14, height: 1.4),
-            ),
+            Text(l10n.listenSomeMusic,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                    color: Colors.white54, fontSize: 14, height: 1.4)),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildSummary(BuildContext context, AppLocalizations l10n, ListeningStatsService stats) {
+  Widget _buildSummary(AppLocalizations l10n, ListeningStatsService stats) {
     return SliverToBoxAdapter(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Text(
-              _monthYear,
-              style: const TextStyle(color: Colors.white54, fontSize: 14),
-            ),
+            Text(_monthYear,
+                style: const TextStyle(color: Colors.white54, fontSize: 14)),
             const SizedBox(height: 16),
-            Text(
-              l10n.userListened,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 22,
-                fontWeight: FontWeight.w500,
-                height: 1.2,
-              ),
-            ),
+            Text(l10n.userListened,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 22,
+                    fontWeight: FontWeight.w500,
+                    height: 1.2)),
             const SizedBox(height: 8),
-            Text(
-              formatMinutes(stats.minutesThisMonth),
-              style: const TextStyle(
-                color: hivefyGreen,
-                fontSize: 26,
-                fontWeight: FontWeight.bold,
-                height: 1.2,
-              ),
-            ),
+            Text(formatMinutes(stats.minutesThisMonth),
+                style: const TextStyle(
+                    color: kCapsuleGreen,
+                    fontSize: 26,
+                    fontWeight: FontWeight.bold,
+                    height: 1.2)),
             const SizedBox(height: 4),
-            Text(
-              '${stats.songsThisMonth} ${l10n.songsThisMonth}',
-              style: const TextStyle(color: Colors.white54, fontSize: 14),
-            ),
+            Text('${stats.songsThisMonth} ${l10n.songsThisMonth}',
+                style: const TextStyle(color: Colors.white54, fontSize: 14)),
             const SizedBox(height: 20),
-            Center(child: Container(height: 1, width: 120, color: Colors.white12)),
+            Container(height: 1, width: 120, color: Colors.white12),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildStatsRow(BuildContext context, AppLocalizations l10n, ListeningStatsService stats) {
+  Widget _buildStatsRow(AppLocalizations l10n, ListeningStatsService stats) {
     final items = [
       (l10n.totalMinutes, formatMinutes(stats.totalMinutes)),
       (l10n.totalSongs, '${stats.totalSongs}'),
@@ -343,36 +327,33 @@ class _SoundCapsuleScreenState extends ConsumerState<SoundCapsuleScreen> {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Row(
-          children: items.map((item) {
-            return Expanded(
-              child: Column(
-                children: [
-                  Text(
-                    item.$2,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    item.$1,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: Colors.white54, fontSize: 11),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
+          children: [
+            for (final item in items)
+              Expanded(
+                child: Column(
+                  children: [
+                    Text(item.$2,
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 2),
+                    Text(item.$1,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            color: Colors.white54, fontSize: 11)),
+                  ],
+                ),
               ),
-            );
-          }).toList(),
+          ],
         ),
       ),
     );
   }
 
-  Widget _buildActivity(BuildContext context, AppLocalizations l10n, ListeningStatsService stats) {
+  Widget _buildActivity(AppLocalizations l10n, ListeningStatsService stats) {
     final rows = [
       (l10n.thisWeek, formatMinutes(stats.minutesThisWeek), stats.songsThisWeek),
       (l10n.thisMonth, formatMinutes(stats.minutesThisMonth), stats.songsThisMonth),
@@ -386,52 +367,38 @@ class _SoundCapsuleScreenState extends ConsumerState<SoundCapsuleScreen> {
           children: [
             Padding(
               padding: const EdgeInsets.only(left: 4, bottom: 8),
-              child: Text(
-                l10n.activity,
-                style: const TextStyle(
-                  color: Colors.white70,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
+              child: Text(l10n.activity,
+                  style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold)),
             ),
-            Container(
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.04),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Column(
-                children: [
-                  for (var i = 0; i < rows.length; i++) ...[
-                    if (i > 0)
-                      const Divider(height: 1, indent: 16, endIndent: 16, color: Colors.white12),
-                    ListTile(
-                      title: Text(
-                        rows[i].$1,
-                        style: const TextStyle(color: Colors.white, fontSize: 14),
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            rows[i].$2,
+            _card(
+              children: [
+                for (var i = 0; i < rows.length; i++) ...[
+                  if (i > 0)
+                    const Divider(
+                        height: 1, indent: 16, endIndent: 16, color: Colors.white12),
+                  ListTile(
+                    title: Text(rows[i].$1,
+                        style: const TextStyle(color: Colors.white, fontSize: 14)),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(rows[i].$2,
                             style: const TextStyle(
-                              color: hivefyGreen,
-                              fontSize: 14,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            '${rows[i].$3} ${l10n.songs}',
-                            style: const TextStyle(color: Colors.white38, fontSize: 12),
-                          ),
-                        ],
-                      ),
+                                color: kCapsuleGreen,
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold)),
+                        const SizedBox(width: 8),
+                        Text('${rows[i].$3} ${l10n.songs}',
+                            style: const TextStyle(
+                                color: Colors.white38, fontSize: 12)),
+                      ],
                     ),
-                  ],
+                  ),
                 ],
-              ),
+              ],
             ),
           ],
         ),
@@ -439,20 +406,17 @@ class _SoundCapsuleScreenState extends ConsumerState<SoundCapsuleScreen> {
     );
   }
 
-  Widget _buildTopSelector(BuildContext context, AppLocalizations l10n) {
+  Widget _buildTopSelector(AppLocalizations l10n) {
     return SliverToBoxAdapter(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Row(
           children: [
-            Text(
-              l10n.topSongs,
-              style: const TextStyle(
-                color: Colors.white70,
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
+            Text(l10n.topSongs,
+                style: const TextStyle(
+                    color: Colors.white70,
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold)),
             const Spacer(),
             Container(
               decoration: BoxDecoration(
@@ -460,76 +424,24 @@ class _SoundCapsuleScreenState extends ConsumerState<SoundCapsuleScreen> {
                 borderRadius: BorderRadius.circular(20),
               ),
               child: Row(
-                children: [5, 10, 50].map((n) {
-                  final selected = _topLimit == n;
-                  return GestureDetector(
-                    onTap: () => setState(() => _topLimit = n),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: selected ? hivefyGreen : Colors.transparent,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Text(
-                        'Top $n',
-                        style: TextStyle(
-                          color: selected ? Colors.black : Colors.white54,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
+                children: [
+                  for (final n in const [5, 10, 50])
+                    GestureDetector(
+                      onTap: () => setState(() => _topLimit = n),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: _topLimit == n ? kCapsuleGreen : Colors.transparent,
+                          borderRadius: BorderRadius.circular(20),
                         ),
+                        child: Text('Top $n',
+                            style: TextStyle(
+                                color: _topLimit == n ? Colors.black : Colors.white54,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600)),
                       ),
                     ),
-                  );
-                }).toList(),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildRankSection(
-    BuildContext context,
-    String title,
-    List<RankedItem> items, {
-    bool image = false,
-    String? subtitle,
-  }) {
-    return SliverToBoxAdapter(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              subtitle ?? title,
-              style: const TextStyle(
-                color: Colors.white70,
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            if (subtitle != null) ...[
-              const SizedBox(height: 4),
-              Text(
-                title,
-                style: const TextStyle(color: Colors.white38, fontSize: 12),
-              ),
-            ],
-            const SizedBox(height: 8),
-            Container(
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.04),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Column(
-                children: [
-                  for (var i = 0; i < items.length; i++) ...[
-                    if (i > 0)
-                      const Divider(height: 1, indent: 52, endIndent: 16, color: Colors.white12),
-                    _RankTile(rank: i + 1, item: items[i], image: image),
-                  ],
                 ],
               ),
             ),
@@ -539,43 +451,69 @@ class _SoundCapsuleScreenState extends ConsumerState<SoundCapsuleScreen> {
     );
   }
 
-  Widget _buildShareSection(BuildContext context, AppLocalizations l10n) {
+  Widget _rankSection(String title, List<RankedItem> items,
+      {bool image = false, String? subtitle}) {
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(subtitle ?? title,
+                style: const TextStyle(
+                    color: Colors.white70,
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold)),
+            if (subtitle != null) ...[
+              const SizedBox(height: 4),
+              Text(title, style: const TextStyle(color: Colors.white38, fontSize: 12)),
+            ],
+            const SizedBox(height: 8),
+            _card(
+              children: [
+                for (var i = 0; i < items.length; i++) ...[
+                  if (i > 0)
+                    const Divider(
+                        height: 1, indent: 52, endIndent: 16, color: Colors.white12),
+                  _RankTile(rank: i + 1, item: items[i], image: image),
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildShareSection(AppLocalizations l10n) {
     return SliverToBoxAdapter(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              l10n.shareCard,
-              style: const TextStyle(
-                color: Colors.white70,
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
+            Text(l10n.shareCard,
+                style: const TextStyle(
+                    color: Colors.white70,
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
-            RepaintBoundary(
-              key: _shareKey,
-              child: _buildCapsuleCard(),
-            ),
+            RepaintBoundary(key: _shareKey, child: _buildCapsuleCard()),
             const SizedBox(height: 12),
             Row(
               children: [
                 Expanded(
                   child: _ActionButton(
-                    icon: Icons.download,
-                    label: l10n.downloadPng,
-                    onTap: _busy ? null : _openShareSheet,
-                  ),
+                      icon: Icons.download,
+                      label: l10n.downloadPng,
+                      onTap: _busy ? null : _openShareSheet),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: _ActionButton(
-                    icon: Icons.share,
-                    label: l10n.share,
-                    onTap: _busy ? null : _openShareSheet,
-                  ),
+                      icon: Icons.share,
+                      label: l10n.share,
+                      onTap: _busy ? null : _openShareSheet),
                 ),
               ],
             ),
@@ -584,13 +522,23 @@ class _SoundCapsuleScreenState extends ConsumerState<SoundCapsuleScreen> {
       ),
     );
   }
+
+  Widget _card({required List<Widget> children}) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.04),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(children: children),
+    );
+  }
 }
 
+// ─── Ranked row ─────────────────────────────────────────────────────────────
 class _RankTile extends StatelessWidget {
   final int rank;
   final RankedItem item;
   final bool image;
-
   const _RankTile({required this.rank, required this.item, this.image = false});
 
   @override
@@ -601,14 +549,9 @@ class _RankTile extends StatelessWidget {
         children: [
           SizedBox(
             width: 24,
-            child: Text(
-              '$rank',
-              style: const TextStyle(
-                color: Colors.white38,
-                fontSize: 14,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
+            child: Text('$rank',
+                style: const TextStyle(
+                    color: Colors.white38, fontSize: 14, fontWeight: FontWeight.bold)),
           ),
           if (image) ...[
             Container(
@@ -620,8 +563,7 @@ class _RankTile extends StatelessWidget {
                 image: item.thumbnail != null && item.thumbnail!.isNotEmpty
                     ? DecorationImage(
                         image: CachedNetworkImageProvider(item.thumbnail!),
-                        fit: BoxFit.cover,
-                      )
+                        fit: BoxFit.cover)
                     : null,
               ),
               child: (item.thumbnail == null || item.thumbnail!.isEmpty)
@@ -631,37 +573,27 @@ class _RankTile extends StatelessWidget {
             const SizedBox(width: 10),
           ],
           Expanded(
-            child: Text(
-              item.name,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
-              ),
-              overflow: TextOverflow.ellipsis,
-              maxLines: 1,
-            ),
+            child: Text(item.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    color: Colors.white, fontSize: 14, fontWeight: FontWeight.w500)),
           ),
           const SizedBox(width: 8),
-          Text(
-            '${item.count}',
-            style: const TextStyle(
-              color: Colors.white54,
-              fontSize: 13,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
+          Text('${item.count}',
+              style: const TextStyle(
+                  color: Colors.white54, fontSize: 13, fontWeight: FontWeight.bold)),
         ],
       ),
     );
   }
 }
 
+// ─── Action button ──────────────────────────────────────────────────────────
 class _ActionButton extends StatelessWidget {
   final IconData icon;
   final String label;
   final VoidCallback? onTap;
-
   const _ActionButton({required this.icon, required this.label, this.onTap});
 
   @override
@@ -680,15 +612,10 @@ class _ActionButton extends StatelessWidget {
               Icon(icon, color: Colors.black, size: 18),
               const SizedBox(width: 6),
               Flexible(
-                child: Text(
-                  label,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.black,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 12,
-                  ),
-                ),
+                child: Text(label,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        color: Colors.black, fontWeight: FontWeight.w600, fontSize: 12)),
               ),
             ],
           ),
@@ -698,12 +625,12 @@ class _ActionButton extends StatelessWidget {
   }
 }
 
+// ─── Share sheet ────────────────────────────────────────────────────────────
 class _ShareCardSheet extends StatelessWidget {
   final GlobalKey boundaryKey;
   final Widget card;
   final Future<void> Function() onDownload;
   final Future<void> Function() onShare;
-
   const _ShareCardSheet({
     required this.boundaryKey,
     required this.card,
@@ -721,14 +648,8 @@ class _ShareCardSheet extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text(
-                'Share your capsule',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 16,
-                ),
-              ),
+              const Text('Share your capsule',
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
               const SizedBox(height: 12),
               RepaintBoundary(key: boundaryKey, child: card),
               const SizedBox(height: 16),
@@ -740,9 +661,7 @@ class _ShareCardSheet extends StatelessWidget {
                       icon: const Icon(Icons.download, size: 18),
                       label: const Text('Download PNG'),
                       style: FilledButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: Colors.black,
-                      ),
+                          backgroundColor: Colors.white, foregroundColor: Colors.black),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -752,9 +671,7 @@ class _ShareCardSheet extends StatelessWidget {
                       icon: const Icon(Icons.share, size: 18),
                       label: const Text('Share'),
                       style: FilledButton.styleFrom(
-                        backgroundColor: hivefyGreen,
-                        foregroundColor: Colors.black,
-                      ),
+                          backgroundColor: kCapsuleGreen, foregroundColor: Colors.black),
                     ),
                   ),
                 ],
@@ -767,11 +684,7 @@ class _ShareCardSheet extends StatelessWidget {
                 children: [
                   _ShareTargetButton(icon: Icons.chat, label: l10n.whatsapp, onTap: onShare),
                   _ShareTargetButton(icon: Icons.thumb_up, label: l10n.facebook, onTap: onShare),
-                  _ShareTargetButton(
-                    icon: Icons.photo_camera,
-                    label: l10n.instagram,
-                    onTap: onShare,
-                  ),
+                  _ShareTargetButton(icon: Icons.photo_camera, label: l10n.instagram, onTap: onShare),
                 ],
               ),
               const SizedBox(height: 8),
@@ -787,7 +700,6 @@ class _ShareTargetButton extends StatelessWidget {
   final IconData icon;
   final String label;
   final Future<void> Function() onTap;
-
   const _ShareTargetButton({required this.icon, required this.label, required this.onTap});
 
   @override
@@ -804,8 +716,8 @@ class _ShareTargetButton extends StatelessWidget {
   }
 }
 
-/// The shareable capsule card.
-class _CapsuleShareCard extends StatelessWidget {
+// ─── Shareable capsule card (export PNG) ────────────────────────────────────
+class CapsuleShareCard extends StatelessWidget {
   final String username;
   final String monthYear;
   final int minutes;
@@ -814,7 +726,8 @@ class _CapsuleShareCard extends StatelessWidget {
   final String topArtist;
   final String topSong;
 
-  const _CapsuleShareCard({
+  const CapsuleShareCard({
+    super.key,
     required this.username,
     required this.monthYear,
     required this.minutes,
@@ -836,7 +749,7 @@ class _CapsuleShareCard extends StatelessWidget {
           colors: [Color(0xFF1A1A1A), Color(0xFF0E0E0E)],
         ),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: hivefyGreen.withValues(alpha: 0.4)),
+        border: Border.all(color: kCapsuleGreen.withValues(alpha: 0.4)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -846,74 +759,43 @@ class _CapsuleShareCard extends StatelessWidget {
               Container(
                 width: 34,
                 height: 34,
-                decoration: const BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: hivefyGreen,
-                ),
+                decoration: const BoxDecoration(shape: BoxShape.circle, color: kCapsuleGreen),
                 child: ClipOval(
-                  child: Image.asset(
-                    'assets/icon.png',
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) =>
-                        const Icon(Icons.music_note, color: Colors.white),
-                  ),
+                  child: Image.asset('assets/icon.png',
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) =>
+                          const Icon(Icons.music_note, color: Colors.white)),
                 ),
               ),
               const SizedBox(width: 10),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Tunefy',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
-                    ),
-                  ),
-                  Text(
-                    monthYear,
-                    style: const TextStyle(color: Colors.white54, fontSize: 12),
-                  ),
+                  const Text('Tunefy',
+                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                  Text(monthYear, style: const TextStyle(color: Colors.white54, fontSize: 12)),
                 ],
               ),
               const Spacer(),
-              const Icon(Icons.bubble_chart, color: hivefyGreen, size: 28),
+              const Icon(Icons.bubble_chart, color: kCapsuleGreen, size: 28),
             ],
           ),
           const SizedBox(height: 18),
-          Text(
-            '$username · Sound Capsule',
-            style: const TextStyle(color: Colors.white70, fontSize: 12),
-          ),
+          Text('$username · Sound Capsule',
+              style: const TextStyle(color: Colors.white70, fontSize: 12)),
           const SizedBox(height: 12),
-          Text(
-            formatMinutes(minutes),
-            style: const TextStyle(
-              color: hivefyGreen,
-              fontSize: 40,
-              fontWeight: FontWeight.bold,
-              height: 1.0,
-            ),
-          ),
-          Text(
-            '$songs songs this month',
-            style: const TextStyle(color: Colors.white54, fontSize: 13),
-          ),
+          Text(formatMinutes(minutes),
+              style: const TextStyle(
+                  color: kCapsuleGreen, fontSize: 40, fontWeight: FontWeight.bold, height: 1.0)),
+          Text('$songs songs this month', style: const TextStyle(color: Colors.white54, fontSize: 13)),
           const SizedBox(height: 18),
           Row(
             children: [
-              Expanded(
-                child: _cardStat('Total songs', '$totalSongs'),
-              ),
+              Expanded(child: _cardStat('Total songs', '$totalSongs')),
               const SizedBox(width: 8),
-              Expanded(
-                child: _cardStat('Top artist', topArtist),
-              ),
+              Expanded(child: _cardStat('Top artist', topArtist)),
               const SizedBox(width: 8),
-              Expanded(
-                child: _cardStat('Top song', topSong),
-              ),
+              Expanded(child: _cardStat('Top song', topSong)),
             ],
           ),
         ],
@@ -931,23 +813,15 @@ class _CapsuleShareCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            label,
-            style: const TextStyle(color: Colors.white38, fontSize: 10),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+          Text(label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white38, fontSize: 10)),
           const SizedBox(height: 4),
-          Text(
-            value,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 13,
-              fontWeight: FontWeight.bold,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+          Text(value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
         ],
       ),
     );

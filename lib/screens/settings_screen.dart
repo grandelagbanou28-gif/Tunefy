@@ -1,3 +1,5 @@
+﻿
+
 import 'package:disk_space_plus/disk_space_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -12,10 +14,8 @@ import 'package:muzo/providers/settings_provider.dart';
 import 'package:muzo/providers/theme_provider.dart';
 import 'package:muzo/screens/artist_database_debug_screen.dart';
 import 'package:muzo/screens/library_downloads_screen.dart';
-import 'package:muzo/screens/moov_thanks_screen.dart';
 import 'package:muzo/services/stream_extraction_service.dart';
 import 'package:muzo/services/stream_prewarmer.dart';
-import 'package:muzo/services/youtube_music_auth.dart';
 import 'package:muzo/l10n/app_localizations.dart';
 import 'package:muzo/utils/app_colors.dart';
 import 'package:muzo/widgets/glass_snackbar.dart';
@@ -23,6 +23,9 @@ import 'package:muzo/widgets/spotify_spinner.dart';
 
 const Color _hivefyBgColor = Color(0xFF121212);
 const Color _hivefyGreen = Color(0xFF1DDA63);
+
+// Masquer la section Lecture/Playback dans l'app (réversible : passer à true).
+const bool _kShowPlaybackSection = false;
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -812,29 +815,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           _buildDivider(),
 
-          // --- YouTube Music Auth ---
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: _YouTubeMusicAuthSection(),
+          // --- Playback Section (masquée dans l'app) ---
+          if (_kShowPlaybackSection)
+            _buildSectionTitle(
+              l10n.playback,
+              subtitle: l10n.playbackDesc,
             ),
-          ),
-          _buildDivider(),
-
-          // --- Moov Celestis (remerciement post-paiement) ---
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: _buildMoovThanksEntry(l10n),
-            ),
-          ),
-          _buildDivider(),
-
-          // --- Playback Section ---
-          _buildSectionTitle(
-            l10n.playback,
-            subtitle: l10n.playbackDesc,
-          ),
+          if (_kShowPlaybackSection)
           SliverList(
             delegate: SliverChildListDelegate([
               _buildSwitchTile(
@@ -1117,65 +1104,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  /// Moov Celestis — accès à l'aperçu du remerciement qui sera affiché après
-  /// un paiement confirmé (quand la passerelle PSP sera branchée).
-  Widget _buildMoovThanksEntry(AppLocalizations l10n) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(14),
-      child: Container(
-        decoration: BoxDecoration(
-          color: Colors.white10,
-          border: Border.all(color: Colors.white12),
-          borderRadius: BorderRadius.circular(14),
-        ),
-        // The coloured Container above is a DecoratedBox, not a Material: the
-        // ListTile's splash paints on the nearest ancestor Material and ends up
-        // hidden behind that background. A transparent Material in between gives
-        // the ripple its own layer while the container keeps drawing the fill.
-        child: Material(
-          type: MaterialType.transparency,
-          child: ListTile(
-            leading: Container(
-              width: 42,
-              height: 42,
-              decoration: const BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [Color(0xFF1DB954), Color(0xFF1DDA63)],
-                ),
-              ),
-              child: const Icon(Icons.mobile_friendly,
-                  color: Colors.black, size: 22),
-            ),
-            title: Text(
-              l10n.moovCelestis,
-              style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600),
-            ),
-            subtitle: Text(
-              l10n.moovThanksPreview,
-              style:
-                  const TextStyle(color: Colors.white54, fontSize: 12.5),
-            ),
-            trailing: const Icon(Icons.chevron_right,
-                color: Colors.white38, size: 22),
-            onTap: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => const MoovThanksScreen(credits: 1),
-                ),
-              );
-            },
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildDebugTile({
     required IconData icon,
     required String title,
@@ -1296,210 +1224,6 @@ class SettingsRow extends StatelessWidget {
   }
 }
 
-class _YouTubeMusicAuthSection extends ConsumerStatefulWidget {
-  const _YouTubeMusicAuthSection();
-
-  @override
-  ConsumerState<_YouTubeMusicAuthSection> createState() => _YouTubeMusicAuthSectionState();
-}
-
-class _YouTubeMusicAuthSectionState extends ConsumerState<_YouTubeMusicAuthSection> {
-  bool _isAuthenticating = false;
-  String? _userCode;
-  String? _verificationUrl;
-  String? _deviceCode;
-  int _pollInterval = 5;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    final auth = YouTubeMusicAuth.instance;
-    final isAuth = auth.isAuthenticated;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Icon(
-              isAuth ? Icons.music_note : Icons.music_off,
-              color: isAuth ? _hivefyGreen : Colors.white60,
-              size: 20,
-            ),
-            const SizedBox(width: 8),
-            Text(
-              isAuth ? l10n.ytMusicConnected : l10n.ytMusicNotConnected,
-              style: TextStyle(
-                color: isAuth ? _hivefyGreen : Colors.white,
-                fontWeight: FontWeight.w600,
-                fontSize: 14,
-              ),
-            ),
-          ],
-        ),
-        if (isAuth) ...[
-          const SizedBox(height: 4),
-          Text(
-            auth.email ?? '',
-            style: const TextStyle(color: Colors.white54, fontSize: 12),
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              onPressed: () async {
-                await auth.clearAuth();
-                if (mounted) setState(() {});
-              },
-              icon: const Icon(Icons.logout, size: 16, color: Colors.redAccent),
-              label: Text(l10n.signOut,
-                  style: const TextStyle(color: Colors.redAccent)),
-              style: OutlinedButton.styleFrom(
-                side: const BorderSide(color: Colors.redAccent),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              ),
-            ),
-          ),
-        ] else ...[
-          const SizedBox(height: 8),
-          Text(
-            l10n.ytMusicSignInHint,
-            style: const TextStyle(color: Colors.white54, fontSize: 12, height: 1.3),
-          ),
-          const SizedBox(height: 12),
-          if (_userCode != null) ...[
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.white10,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Column(
-                children: [
-                  Text(
-                    l10n.ytMusicGoTo,
-                    style: const TextStyle(color: Colors.white70, fontSize: 12),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _verificationUrl ?? 'https://www.google.com/device',
-                    style: const TextStyle(
-                      color: _hivefyGreen,
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    l10n.ytMusicEnterCode,
-                    style: const TextStyle(color: Colors.white70, fontSize: 12),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _userCode!,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 24,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 4,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  if (_isAuthenticating)
-                    const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: SpotifySpinner(strokeWidth: 2, color: _hivefyGreen),
-                    ),
-                ],
-              ),
-            ),
-          ] else ...[
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                onPressed: _isAuthenticating ? null : _startDeviceFlow,
-                icon: _isAuthenticating
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: SpotifySpinner(strokeWidth: 2, color: Colors.white),
-                      )
-                    : const Icon(Icons.login, size: 16),
-                label: Text(_isAuthenticating
-                    ? l10n.ytMusicWaiting
-                    : l10n.ytMusicConnect),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: _hivefyGreen,
-                  foregroundColor: Colors.black,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                ),
-              ),
-            ),
-          ],
-        ],
-      ],
-    );
-  }
-
-  Future<void> _startDeviceFlow() async {
-    final l10n = AppLocalizations.of(context);
-    setState(() {
-      _isAuthenticating = true;
-      _userCode = null;
-    });
-
-    try {
-      final result = await YouTubeMusicAuth.instance.startDeviceFlow();
-      if (!mounted) return;
-      if (result == null) {
-        setState(() => _isAuthenticating = false);
-        if (mounted) {
-          showGlassSnackBar(context, l10n.ytMusicOAuthError, error: true);
-        }
-        return;
-      }
-
-      setState(() {
-        _deviceCode = result['device_code'];
-        _userCode = result['user_code'];
-        _verificationUrl = result['verification_url'];
-        _pollInterval = int.tryParse(result['interval'] ?? '5') ?? 5;
-      });
-
-      // Start polling in background
-      _pollForAuth();
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _isAuthenticating = false);
-      if (mounted) {
-        showGlassSnackBar(context,
-            l10n.ytMusicError({'error': e.toString()}), error: true);
-      }
-    }
-  }
-
-  Future<void> _pollForAuth() async {
-    final l10n = AppLocalizations.of(context);
-    final deviceCode = _deviceCode;
-    if (deviceCode == null) return;
-
-    final success = await YouTubeMusicAuth.instance.pollDeviceFlow(
-      deviceCode,
-      interval: _pollInterval,
-    );
-
-    if (success && mounted) {
-      setState(() {
-        _isAuthenticating = false;
-        _userCode = null;
-      });
-      showGlassSnackBar(context, l10n.ytMusicConnectedSuccess);
-    } else if (mounted) {
-      setState(() => _isAuthenticating = false);
-    }
-  }
-}
 
 String _formatBytes(double bytes) {
   if (bytes <= 0) return "0 B";
