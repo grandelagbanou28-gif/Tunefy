@@ -980,7 +980,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ),
           ),
-          _buildDivider(),
+          if (_kShowPlaybackSection) _buildDivider(),
 
           // --- Debug Section ---
           _buildSectionTitle(
