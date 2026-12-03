@@ -82,7 +82,9 @@ class StreamExtractionService {
       return false;
     }
     final sources = _videoGoneBy[videoId] ?? const <String>{};
-    return sources.contains('relay') || sources.length >= 2;
+    return sources.contains('relay') ||
+        sources.contains('cloudrelay') ||
+        sources.length >= 2;
   }
 
   /// Résout le stream de façon synchrone rapide (cache local → yt-dlp/
