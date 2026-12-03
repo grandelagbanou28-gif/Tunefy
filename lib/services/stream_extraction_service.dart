@@ -1887,6 +1887,89 @@ static Future<String?> ensurePlayableUrl(
   /// no YouTube id, so no video resolver can help it — but its title and artist
   /// are real, and these three answer to those alone. Without this path every
   /// Deezer/iTunes card the home sections now show would report "unavailable".
+  /// Resolves a title to a real YouTube video id through the extended worker.
+  /// Used as a last resort when relay/CC sources can't answer for a metadata
+  /// seed (typical when the PC relay is offline). The returned id is then fed
+  /// into the normal on-device cascade, which can work from a mobile IP even
+  /// when datacenter relays are bot-checked.
+  static Future<String?> _findYoutubeIdForTitle(
+      String title, String artist) async {
+    final q = '$title $artist'.trim();
+    if (q.isEmpty) return null;
+    final query = _asciiFold(q);
+    final uri = Uri.parse(
+            '${ApiConstants.extendedWorkerBaseUrl}/api/search')
+        .replace(queryParameters: {'q': query, 'filter': 'songs'});
+    try {
+      final resp = await http
+          .get(uri)
+          .timeout(const Duration(seconds: 12));
+      if (resp.statusCode != 200) return null;
+      final decoded = jsonDecode(resp.body);
+      final rawResults = decoded is Map<String, dynamic>
+          ? decoded['results']
+          : decoded is List
+              ? decoded
+              : null;
+      if (rawResults is! List) return null;
+      final needleTitle = _normMatch(title);
+      final needleArtist = _normMatch(artist);
+      String? bestId;
+      var bestScore = -1;
+      for (final raw in rawResults.take(12)) {
+        if (raw is! Map) continue;
+        final map = raw.cast<String, dynamic>();
+        final id = (map['videoId'] ?? map['id'] ?? '').toString().trim();
+        if (id.isEmpty || isMetadataSeedId(id)) continue;
+        final rTitle = _normMatch((map['title'] ?? '').toString());
+        final artistsRaw = map['artists'];
+        final rArtist = _normMatch(artistsRaw is List
+            ? artistsRaw
+                .whereType<Map>()
+                .map((a) => (a['name'] ?? '').toString())
+                .join(' ')
+            : (map['artist'] ?? artistsRaw ?? '').toString());
+        var score = 0;
+        if (needleTitle.isNotEmpty &&
+            (rTitle == needleTitle || rTitle.contains(needleTitle))) {
+          score += 3;
+        }
+        if (needleArtist.isNotEmpty &&
+            (rArtist.contains(needleArtist) || needleArtist.contains(rArtist))) {
+          score += 2;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestId = id;
+          if (score >= 5) break;
+        }
+      }
+      return bestScore >= 2 ? bestId : null;
+    } catch (e) {
+      debugPrint('StreamExtraction: title->ytId lookup failed for "$q": $e');
+      return null;
+    }
+  }
+
+  static String _asciiFold(String s) {
+    const map = {
+      'à': 'a', 'á': 'a', 'â': 'a', 'ä': 'a', 'ã': 'a', 'å': 'a', 'æ': 'ae',
+      'ç': 'c', 'è': 'e', 'é': 'e', 'ê': 'e', 'ë': 'e',
+      'ì': 'i', 'í': 'i', 'î': 'i', 'ï': 'i',
+      'ñ': 'n', 'ò': 'o', 'ó': 'o', 'ô': 'o', 'ö': 'o', 'õ': 'o', 'ø': 'o',
+      'ù': 'u', 'ú': 'u', 'û': 'u', 'ü': 'u', 'ý': 'y', 'ÿ': 'y', 'œ': 'oe',
+    };
+    var out = s.toLowerCase();
+    map.forEach((k, v) => out = out.replaceAll(k, v));
+    out = out.replaceAll(RegExp(r'[^a-z0-9 ]+'), ' ').trim();
+    return out.isEmpty ? s : out;
+  }
+
+  static String _normMatch(String s) => s
+      .toLowerCase()
+      .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+      .trim();
+
   static Future<String?> getStreamUrlByTitle(
     String videoId, {
     required String? title,
@@ -1994,6 +2077,27 @@ static Future<String?> ensurePlayableUrl(
       isSaavnCache[videoId] = hitSource == 'saavn';
       await _cacheStreamUrl(videoId, winner);
       return winner;
+    }
+    // PC relay off / cloud bot-checked / CC catalogues empty: last resort is
+    // to FIND a real YouTube upload for this title and run the normal
+    // on-device cascade on it. The phone's own IP is often not datacenter-
+    // blocked the way Render is, so this recovers playback when the user is
+    // away from their PC.
+    final ytId = await _findYoutubeIdForTitle(title, cleanArtist);
+    if (ytId != null && ytId.isNotEmpty && !isMetadataSeedId(ytId)) {
+      debugPrint(
+          'StreamExtraction: seed $videoId -> yt $ytId via title search');
+      final viaYt = await getStreamUrl(
+        ytId,
+        title: title,
+        artist: cleanArtist,
+        durationSeconds: durationSeconds,
+        avoidSources: avoidSources,
+      );
+      if (viaYt != null && viaYt.isNotEmpty) {
+        await _cacheStreamUrl(videoId, viaYt);
+        return viaYt;
+      }
     }
     for (final a in attempts) {
       _recordFail(a.$1, threshold: 6);
