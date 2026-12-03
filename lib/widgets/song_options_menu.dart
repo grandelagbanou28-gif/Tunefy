@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -26,6 +26,9 @@ class SongOptionsMenu extends ConsumerWidget {
   final bool fromHistory;
   final bool fromPlayer;
   final VoidCallback? onClose;
+  // Nom de la playlist courante (si le menu est ouvert depuis une playlist) :
+  // active « Remove from playlist ». Null hors contexte playlist.
+  final String? playlistName;
 
   const SongOptionsMenu({
     super.key,
@@ -33,6 +36,7 @@ class SongOptionsMenu extends ConsumerWidget {
     this.fromHistory = false,
     this.fromPlayer = false,
     this.onClose,
+    this.playlistName,
   });
 
   static DateTime? _lastShowTime;
@@ -42,6 +46,7 @@ class SongOptionsMenu extends ConsumerWidget {
     MuzoItem result, {
     bool fromHistory = false,
     bool fromPlayer = false,
+    String? playlistName,
   }) {
     final now = DateTime.now();
     if (_lastShowTime != null &&
@@ -90,6 +95,7 @@ class SongOptionsMenu extends ConsumerWidget {
                     fromHistory: fromHistory,
                     fromPlayer: fromPlayer,
                     onClose: () => Navigator.of(ctx).pop(),
+                    playlistName: playlistName,
                   ),
                 ),
               ),
@@ -316,6 +322,23 @@ class SongOptionsMenu extends ConsumerWidget {
               }
             },
           ),
+          // Remove from playlist (Spotify) : retire le titre de la playlist
+          // courante (gratuit, pas de premium). Masqué pour Favorites/Downloads.
+          if (_canRemoveFromPlaylist)
+            _buildMenuOption(
+              context,
+              icon: FluentIcons.dismiss_24_regular,
+              label: l10n.removeFromPlaylist,
+              onTap: () async {
+                onClose?.call();
+                await storage.removeFromPlaylist(
+                    playlistName!, result.videoId!);
+                final ctx = navigatorKey.currentContext;
+                if (ctx != null && ctx.mounted) {
+                  showGlassSnackBar(ctx, l10n.removeFromPlaylist);
+                }
+              },
+            ),
           _buildMenuOption(
             context,
             icon: FluentIcons.people_24_regular,
@@ -529,6 +552,18 @@ class SongOptionsMenu extends ConsumerWidget {
       if (a.id != null && a.id!.isNotEmpty) return a;
     }
     return null;
+  }
+
+  /// « Remove from playlist » autorisé : vraie playlist (pas Favorites/
+  /// Downloads) + vidéo référencée. Gratuit, aucun gating premium.
+  bool get _canRemoveFromPlaylist {
+    final name = playlistName;
+    return name != null &&
+        name.isNotEmpty &&
+        name != 'Favorites' &&
+        name != 'Downloads' &&
+        result.videoId != null &&
+        result.videoId!.isNotEmpty;
   }
 
   Widget _buildMenuOption(

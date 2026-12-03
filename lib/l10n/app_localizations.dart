@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'dart:ui' show PlatformDispatcher;
@@ -51,6 +51,7 @@ class AppLocalizations {
   }
 
   String get soundCapsule => _t('soundCapsule');
+  String get removeFromPlaylist => _t('removeFromPlaylist');
   String get goToArtist => _t('goToArtist');
   String get goToAlbum => _t('goToAlbum');
   String get copyLink => _t('copyLink');
@@ -980,6 +981,7 @@ const List<LocalizationsDelegate<dynamic>> appLocalizationsDelegates = [
 
 /// English default table.
 const Map<String, String> _en = {
+  'removeFromPlaylist': 'Remove from playlist',
   'goToArtist': 'Go to artist',
   'goToAlbum': 'Go to album',
   'copyLink': 'Copy link',

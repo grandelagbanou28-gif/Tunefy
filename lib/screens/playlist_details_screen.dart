@@ -1,4 +1,4 @@
-import 'dart:io';
+﻿import 'dart:io';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -364,7 +364,7 @@ class PlaylistDetailsScreen extends ConsumerWidget {
                       padding: EdgeInsets.zero,
                       constraints: const BoxConstraints(),
                       icon: Icon(Icons.more_vert, size: 18, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.4)),
-                      onPressed: () => SongOptionsMenu.show(ref, song),
+                      onPressed: () => SongOptionsMenu.show(ref, song, playlistName: playlistName),
                     ),
                     if (canReorder)
                       ReorderableDragStartListener(
@@ -393,7 +393,7 @@ class PlaylistDetailsScreen extends ConsumerWidget {
                 },
                 onLongPress: () {
                   if (!isDownloading) {
-                    SongOptionsMenu.show(ref, song);
+                    SongOptionsMenu.show(ref, song, playlistName: playlistName);
                   }
                 },
               );
