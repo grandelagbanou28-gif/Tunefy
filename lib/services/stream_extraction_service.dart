@@ -434,7 +434,17 @@ class StreamExtractionService {
       );
       if (response.statusCode == 200 && response.data != null) {
         final path = response.data!.trim();
-        if (path.isNotEmpty && !path.toLowerCase().contains('error') && !path.toLowerCase().contains('fail')) {
+        // Reject Saavn-proxy failure bodies so we never build a broken URL on
+        // top of them (e.g. "Payment required", "DEPLOYMENT_DISABLED").
+        final lower = path.toLowerCase();
+        final rejected = path.isEmpty ||
+            lower.contains('error') ||
+            lower.contains('fail') ||
+            lower.contains('payment required') ||
+            lower.contains('deployment_disabled') ||
+            lower.contains('required') ||
+            lower.startsWith('http'); // a real Saavn hit is a bare CDN path
+        if (!rejected) {
           final fullUrl = 'https://aac.saavncdn.com/${path}_320.mp4';
           debugPrint('SaavnExtraction: Found stream - $fullUrl');
           return fullUrl;
