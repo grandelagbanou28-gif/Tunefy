@@ -160,7 +160,8 @@ class StreamExtractionService {
         // The relay path budgets ~45s: the Render instance itself may still be
         // booting (~27s) on top of yt-dlp's 5–20s resolve. Under-budgeting this
         // is what silently killed every play made while the PC was off.
-        _quiet(_getYtDlpStreamUrl(videoId).timeout(const Duration(seconds: 45))),
+        _quiet(_getYtDlpStreamUrl(videoId, title: title, artist: artist)
+            .timeout(const Duration(seconds: 45))),
         if (title != null && title.isNotEmpty)
           _getJamendoFallbackUrl(title, artist ?? '')
               .timeout(const Duration(seconds: 14)),
@@ -231,7 +232,8 @@ class StreamExtractionService {
         // with the full budget anyway.
         if (!isMetadataSeedId(videoId))
           _quiet(
-              _getYtDlpStreamUrl(videoId).timeout(const Duration(seconds: 32))),
+              _getYtDlpStreamUrl(videoId, title: title, artist: artist)
+                  .timeout(const Duration(seconds: 32))),
       ]);
     } catch (_) {}
     return null;
@@ -946,7 +948,11 @@ static Future<String?> ensurePlayableUrl(
   /// relay (which only exists when the PC is on + gnirehtet). Skipped entirely
   /// until [ApiConstants.relayBaseUrl] is set, so a build without the relay
   /// pays nothing.
-  static Future<String?> _tryCloudRelay(String videoId) async {
+  static Future<String?> _tryCloudRelay(
+    String videoId, {
+    String? title,
+    String? artist,
+  }) async {
     final base = ApiConstants.relayBaseUrl;
     if (base.isEmpty) return null;
     final client = http.Client();
@@ -959,6 +965,10 @@ static Future<String?> ensurePlayableUrl(
           'videoId': videoId,
           'kind': 'audio',
           if (ApiConstants.relayKey.isNotEmpty) 'key': ApiConstants.relayKey,
+          // Pass the song's real name so the relay can fall back to a yt-dlp
+          // title search (ytsearch1) when this exact videoId isn't playable.
+          if (title != null && title.isNotEmpty) 'title': title,
+          if (artist != null && artist.isNotEmpty) 'artist': artist,
         });
         try {
           final resp = await client
@@ -1009,14 +1019,19 @@ static Future<String?> ensurePlayableUrl(
         body.contains('UNPLAYABLE');
   }
 
-  static Future<String?> _getYtDlpStreamUrl(String videoId) async {
+  static Future<String?> _getYtDlpStreamUrl(
+    String videoId, {
+    String? title,
+    String? artist,
+  }) async {
     // 1. Loopback relay on the user's own PC (started with tools/relay_server.py
     //    and reachable through `adb reverse tcp:8000 tcp:8000`). Always probed:
     //    a HEAD against 127.0.0.1 fails in <1s when nothing is listening, so it
     //    costs nothing while absent and fixes YouTube-blocked playback when up.
     final local = await _tryLocalServer(videoId);
     if (local != null) return local;
-    final cloudRelay = await _tryCloudRelay(videoId);
+    final cloudRelay =
+        await _tryCloudRelay(videoId, title: title, artist: artist);
     if (cloudRelay != null) return cloudRelay;
     final loopback = await _tryFreedify(videoId);
     if (loopback != null) return loopback;
@@ -2010,7 +2025,9 @@ static Future<String?> ensurePlayableUrl(
       // 5–20s resolve. The old 30s budget cut it off every single time, which
       // is what made playback fail while the PC was off.
       if (!avoidSources.contains('ytdlp'))
-        ('ytdlp', _quiet(_getYtDlpStreamUrl(videoId).timeout(const Duration(seconds: 45)))),
+        ('ytdlp',
+            _quiet(_getYtDlpStreamUrl(videoId, title: title, artist: artist)
+                .timeout(const Duration(seconds: 45)))),
       if (!avoidSources.contains('invidious') && !_isDown('invidious'))
         (
           'invidious',
