@@ -18,6 +18,8 @@ import 'dart:ui';
 import 'package:share_plus/share_plus.dart';
 import 'package:muzo/widgets/sleep_timer_dialog.dart';
 import 'package:muzo/l10n/app_localizations.dart';
+import 'package:muzo/screens/artist_screen.dart';
+import 'package:muzo/screens/album_screen.dart';
 
 class SongOptionsMenu extends ConsumerWidget {
   final MuzoItem result;
@@ -198,6 +200,63 @@ class SongOptionsMenu extends ConsumerWidget {
             onTap: () async {
               onClose?.call();
               await _shareItem();
+            },
+          ),
+          // ─── Options Spotify « trois points » branchées ───
+          // Go to artist (View artist) : navigue vers ArtistScreen.
+          if (_firstArtistWithId() != null)
+            _buildMenuOption(
+              context,
+              icon: FluentIcons.person_24_regular,
+              label: l10n.goToArtist,
+              onTap: () {
+                onClose?.call();
+                final artist = _firstArtistWithId()!;
+                navigatorKey.currentState?.push(
+                  MaterialPageRoute(
+                    builder: (_) => ArtistScreen(
+                      browseId: artist.id!,
+                      artistName: artist.name,
+                    ),
+                  ),
+                );
+              },
+            ),
+          // Go to album (View album) : navigue vers AlbumScreen.
+          if (result.album != null && result.album!.id.isNotEmpty)
+            _buildMenuOption(
+              context,
+              icon: FluentIcons.music_note_2_24_regular,
+              label: l10n.goToAlbum,
+              onTap: () {
+                onClose?.call();
+                navigatorKey.currentState?.push(
+                  MaterialPageRoute(
+                    builder: (_) => AlbumScreen(
+                      albumId: result.album!.id,
+                      albumName: result.album!.name,
+                    ),
+                  ),
+                );
+              },
+            ),
+          // Copy link (Share › Copy link) : URL source ou YouTube.
+          _buildMenuOption(
+            context,
+            icon: FluentIcons.copy_24_regular,
+            label: l10n.copyLink,
+            onTap: () async {
+              onClose?.call();
+              final link = (result.sourceUrl != null && result.sourceUrl!.isNotEmpty)
+                  ? result.sourceUrl!
+                  : (result.videoId != null
+                      ? 'https://youtube.com/watch?v=${result.videoId}'
+                      : result.title);
+              await Clipboard.setData(ClipboardData(text: link));
+              final ctx = navigatorKey.currentContext;
+              if (ctx != null && ctx.mounted) {
+                showGlassSnackBar(ctx, l10n.linkCopied);
+              }
             },
           ),
           if (fromPlayer) ...[
@@ -460,6 +519,16 @@ class SongOptionsMenu extends ConsumerWidget {
         );
       },
     );
+  }
+
+  /// Premier artiste exploitable pour « Go to artist » (id non vide).
+  MuzoArtist? _firstArtistWithId() {
+    final list = result.artists;
+    if (list == null) return null;
+    for (final a in list) {
+      if (a.id != null && a.id!.isNotEmpty) return a;
+    }
+    return null;
   }
 
   Widget _buildMenuOption(

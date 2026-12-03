@@ -51,6 +51,10 @@ class AppLocalizations {
   }
 
   String get soundCapsule => _t('soundCapsule');
+  String get goToArtist => _t('goToArtist');
+  String get goToAlbum => _t('goToAlbum');
+  String get copyLink => _t('copyLink');
+  String get linkCopied => _t('linkCopied');
   String get settings => _t('settings');
   String get language => _t('language');
   String get about => _t('about');
@@ -976,6 +980,10 @@ const List<LocalizationsDelegate<dynamic>> appLocalizationsDelegates = [
 
 /// English default table.
 const Map<String, String> _en = {
+  'goToArtist': 'Go to artist',
+  'goToAlbum': 'Go to album',
+  'copyLink': 'Copy link',
+  'linkCopied': 'Link copied',
   'streamServerActive': 'Active server',
   'streamServerTest': 'Test connection',
   'streamServerTestOk': 'Server reachable',
