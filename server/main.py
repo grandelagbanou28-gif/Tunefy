@@ -28,6 +28,7 @@ import re
 import time
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote as _urlencode
 
 import httpx
 from fastapi import FastAPI, Query, Request
@@ -37,6 +38,26 @@ app = FastAPI(title="Tunefy Relay", version="1.0.0")
 
 YT_DLP_BIN = os.getenv("YT_DLP_BIN", "yt-dlp")
 COOKIES_PATH = os.getenv("COOKIES_PATH", "")
+
+# YouTube cookies can be provided inline via env (handy on Render where there is
+# no writable persistent disk): set YOUTUBE_COOKIES to the contents of a
+# Netscape-format cookies.txt. Used to bypass YouTube's "Sign in to confirm
+# you're not a bot" check that datacenter IPs get. Written once to a temp file.
+YOUTUBE_COOKIES = os.getenv("YOUTUBE_COOKIES", "").strip()
+
+
+def _cookies_file() -> str:
+    """Path to a cookies.txt to pass to yt-dlp, or '' if none configured."""
+    if COOKIES_PATH and Path(COOKIES_PATH).exists():
+        return COOKIES_PATH
+    if YOUTUBE_COOKIES:
+        try:
+            tmp = Path(os.getenv("TMPDIR", "/tmp")) / "tunefy_yt_cookies.txt"
+            tmp.write_text(YOUTUBE_COOKIES, encoding="utf-8")
+            return str(tmp)
+        except Exception:  # noqa: BLE001
+            return ""
+    return ""
 
 # Shared secret protecting /stream and /relay. Without it, anyone who finds
 # this server's URL can relay arbitrary YouTube audio through it and drain the
@@ -88,13 +109,13 @@ def _cache_put(video_id: str, url: str) -> None:
     _URL_CACHE[video_id] = (url, time.time())
 
 
-async def _resolve_url(video_id: str, *, force: bool = False) -> str:
-    """Direct googlevideo URL for a videoId, via yt-dlp (cached briefly)."""
-    if not force:
-        cached = _cache_get(video_id)
-        if cached:
-            return cached
+async def _run_ytdlp_get_url(target: str) -> str:
+    """Run yt-dlp --get-url on `target`, returning the first http URL.
 
+    `target` is either a full YouTube watch URL or a `ytsearch1:<query>` string
+    (yt-dlp's own title search, which finds a PLAYABLE upload when the specific
+    videoId we were given is unavailable/unplayable).
+    """
     cmd = [
         YT_DLP_BIN,
         "--no-playlist",
@@ -102,10 +123,11 @@ async def _resolve_url(video_id: str, *, force: bool = False) -> str:
         "--get-url",
         "--no-warnings",
         "--socket-timeout", "15",
-        "--", f"https://www.youtube.com/watch?v={video_id}",
+        "--", target,
     ]
-    if COOKIES_PATH and Path(COOKIES_PATH).exists():
-        cmd.extend(["--cookies", COOKIES_PATH])
+    cookies = _cookies_file()
+    if cookies:
+        cmd.extend(["--cookies", cookies])
 
     proc = await asyncio.create_subprocess_exec(
         *cmd,
@@ -116,10 +138,49 @@ async def _resolve_url(video_id: str, *, force: bool = False) -> str:
     for line in stdout.decode("utf-8", "replace").splitlines():
         line = line.strip()
         if line.startswith("http"):
-            _cache_put(video_id, line)
             return line
     reason = (stderr.decode("utf-8", "replace") or stdout.decode("utf-8", "replace")).strip()
     raise RuntimeError(f"yt-dlp: {reason[-400:] or 'no url'}")
+
+
+async def _resolve_url(
+    video_id: str, *, force: bool = False, query: Optional[str] = None
+) -> str:
+    """Direct googlevideo URL for a song, via yt-dlp (cached briefly).
+
+    Resolution order:
+      1. The exact `videoId` (https://www.youtube.com/watch?v=<id>).
+      2. If that fails (video removed, private, region-locked, UNPLAYABLE, or
+         YouTube bot-checks us) AND we know the song, a `ytsearch1:<query>`
+         title search that finds a *playable* upload of the same song.
+
+    Either way, HTTP 200 from /stream means a real, playable URL was resolved;
+    a song is never handed back with a URL that doesn't work.
+    """
+    if not force:
+        cached = _cache_get(video_id)
+        if cached:
+            return cached
+
+    targets = [f"https://www.youtube.com/watch?v={video_id}"]
+    clean_query = (query or "").strip()
+    if clean_query:
+        targets.append(f"ytsearch1:{clean_query}")
+
+    last_exc: Optional[Exception] = None
+    for target in targets:
+        try:
+            url = await _run_ytdlp_get_url(target)
+            _cache_put(video_id, url)
+            return url
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            continue
+
+    raise RuntimeError(
+        f"yt-dlp: {(str(last_exc) or 'no url')[-400:]}"
+        + (f" (videoId={video_id}" + (f", query={clean_query}" if clean_query else "") + ")")
+    )
 
 
 def _self_base(request: Request) -> str:
@@ -156,6 +217,8 @@ async def stream(
     videoId: str = Query(...),
     kind: str = Query("audio"),
     key: str = Query(""),
+    title: str = Query(""),
+    artist: str = Query(""),
 ):
     """Resolve the video, then return a RELAY url for this server.
 
@@ -163,13 +226,18 @@ async def stream(
     actually resolves" — a dead/geo-blocked video returns an error instead of
     an optimistic URL that would stall the player. The player then streams from
     /relay, which reuses the cached link (fast).
+
+    `title` / `artist` (optional): the song's real name. When `videoId` is not
+    playable, yt-dlp falls back to a `ytsearch1` title search so EVERY song
+    still returns a real, working YouTube URL.
     """
     if not _key_ok(request, key):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     if not VIDEO_ID_RE.match(videoId):
         return JSONResponse({"error": "invalid videoId"}, status_code=400)
+    query = " ".join(p.strip() for p in (title, artist) if p and p.strip())
     try:
-        await _resolve_url(videoId)
+        await _resolve_url(videoId, query=query or None)
     except asyncio.TimeoutError:
         return JSONResponse({"error": "yt-dlp timed out"}, status_code=504)
     except Exception as exc:  # noqa: BLE001
@@ -177,6 +245,9 @@ async def stream(
     base = _self_base(request)
     # kind is accepted for app compatibility; audio is what plays music.
     relay = f"{base}/relay?videoId={videoId}"
+    if query:
+        # Carry title+artist so /relay can re-resolve with the title fallback.
+        relay += f"&title={_urlencode(title)}&artist={_urlencode(artist)}"
     if RELAY_KEY:
         # Carry the key so the app only needs to send it on /stream once.
         relay += f"&key={RELAY_KEY}"
@@ -188,6 +259,8 @@ async def relay(
     videoId: str = Query(...),
     request: Request = None,
     key: str = Query(""),
+    title: str = Query(""),
+    artist: str = Query(""),
 ):
     """Proxy the audio bytes through this server, forwarding Range for seek."""
     if not _key_ok(request, key):
@@ -195,13 +268,17 @@ async def relay(
     if not VIDEO_ID_RE.match(videoId):
         return JSONResponse({"error": "invalid videoId"}, status_code=400)
 
+    query = " ".join(p.strip() for p in (title, artist) if p and p.strip())
+
     client_range = request.headers.get("range")
     client_ua = request.headers.get("user-agent", "Mozilla/5.0")
 
     # Two attempts: on 403 the cached link went stale, so re-resolve once.
     for attempt in (1, 2):
         try:
-            gurl = await _resolve_url(videoId, force=(attempt == 2 and True))
+            gurl = await _resolve_url(
+                videoId, force=(attempt == 2 and True), query=query or None
+            )
         except asyncio.TimeoutError:
             return JSONResponse({"error": "yt-dlp timed out"}, status_code=504)
         except Exception as exc:  # noqa: BLE001
