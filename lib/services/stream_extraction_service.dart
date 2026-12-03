@@ -872,11 +872,21 @@ static Future<String?> ensurePlayableUrl(
   /// that URL plays from the phone even though YouTube bot-checks the phone's
   /// own requests. GET is cheap here — only a small JSON body is fetched, the
   /// audio itself is streamed by the player from the returned URL.
-  static Future<String?> _tryLocalServer(String videoId) async {
+  static Future<String?> _tryLocalServer(
+    String videoId, {
+    String? title,
+    String? artist,
+  }) async {
     final client = http.Client();
     try {
-      final uri = Uri.parse('$localServerBase/stream')
-          .replace(queryParameters: {'videoId': videoId, 'kind': 'audio'});
+      final uri = Uri.parse('$localServerBase/stream').replace(queryParameters: {
+        'videoId': videoId,
+        'kind': 'audio',
+        // Same title+artist fallback as the cloud relay: if videoId isn't
+        // playable, the local relay does a ytsearch1 title search.
+        if (title != null && title.isNotEmpty) 'title': title,
+        if (artist != null && artist.isNotEmpty) 'artist': artist,
+      });
       final resp = await client
           .get(uri)
           // yt-dlp needs 10-20s to extract a page on a cold cache; the caller's
@@ -1040,7 +1050,8 @@ static Future<String?> ensurePlayableUrl(
     //    and reachable through `adb reverse tcp:8000 tcp:8000`). Always probed:
     //    a HEAD against 127.0.0.1 fails in <1s when nothing is listening, so it
     //    costs nothing while absent and fixes YouTube-blocked playback when up.
-    final local = await _tryLocalServer(videoId);
+    final local =
+        await _tryLocalServer(videoId, title: title, artist: artist);
     if (local != null) return local;
     final cloudRelay =
         await _tryCloudRelay(videoId, title: title, artist: artist);
