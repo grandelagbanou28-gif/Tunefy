@@ -23,10 +23,10 @@ class StreamEndpointResolver {
 
   /// Compiled-in fallbacks. Always last-resort: they cannot be updated without
   /// a release, but they keep a fresh install working.
-  static const List<String> builtinBases = [
-    'https://tunefy-ytdlp.vercel.app',
-    'https://vercel-proxy-murex-tau.vercel.app',
-  ];
+  ///
+  /// The old Vercel hosts are gone (404 / DEPLOYMENT_DISABLED) — keeping them
+  /// here only made the resolver probe dead endpoints on every cold start.
+  static const List<String> builtinBases = <String>[];
 
   /// Optional remote list, e.g. `https://cdn…/endpoints.json`.
   /// Format: `{"bases": ["https://a", "https://b"]}`.

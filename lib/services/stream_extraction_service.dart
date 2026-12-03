@@ -270,10 +270,18 @@ class StreamExtractionService {
         if (mem != null &&
             memAt != null &&
             (now - memAt) < _resolvedMemoTtlMs &&
-            (isReusableStreamUrl(mem.audioUrl ?? '') ||
-                mem.audioUrl!.toLowerCase().contains('googlevideo.com'))) {
+            isReusableStreamUrl(mem.audioUrl ?? '')) {
+          // googlevideo is IP-bound and expires: reusing it from memo is how a
+          // "fake" dead URL gets replayed into the player. Drop it so the track
+          // resolves fresh.
           out.add(mem);
           return;
+        }
+        if (mem != null &&
+            mem.audioUrl != null &&
+            mem.audioUrl!.toLowerCase().contains('googlevideo.com')) {
+          _resolvedMemo.remove(key);
+          _resolvedMemoAt.remove(key);
         }
         _resolvedMemo.remove(key);
         _resolvedMemoAt.remove(key);
