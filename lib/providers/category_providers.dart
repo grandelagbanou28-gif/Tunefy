@@ -476,7 +476,12 @@ final categoryTracksProvider =
   final seenIds = <String>{};
   final tracks = <CategoryTrack>[];
 
-  Future<void> collect(String term, int limit, {bool strict = false}) async {
+  /// [recentOnly] keeps the two-year freshness window used by the "new
+  /// singles" shelves. The Top 100 chart lifts it: a chart is a ranking, not a
+  /// releases list, and the freshness filter alone was what made "Top 100"
+  /// render 40-60 rows.
+  Future<void> collect(String term, int limit,
+      {bool strict = false, bool recentOnly = true}) async {
     final results = await _itunesSearchPaged(term, 'song', limit);
     for (final r in results) {
       final name = r['trackName'] as String?;
@@ -491,7 +496,7 @@ final categoryTracksProvider =
       if (id.isNotEmpty && seenIds.contains(id)) continue;
       final releaseDate =
           DateTime.tryParse((r['releaseDate'] as String?) ?? '');
-      if (!_isRecent(releaseDate)) continue;
+      if (recentOnly && !_isRecent(releaseDate)) continue;
       if (id.isNotEmpty) seenIds.add(id);
       tracks.add(
         CategoryTrack(
@@ -505,19 +510,32 @@ final categoryTracksProvider =
     }
   }
 
-  if (seeds.isNotEmpty) {
-    for (final seed in seeds.take(6)) {
-      await collect(seed, 20, strict: false);
+  Future<void> gatherSeeds({required bool recentOnly}) async {
+    for (final seed in seeds.take(8)) {
+      await collect(seed, 40, recentOnly: recentOnly);
+      if (tracks.length >= 100) return;
     }
-    await collect(yearTerm, 60, strict: true);
+  }
+
+  if (seeds.isNotEmpty) {
+    await gatherSeeds(recentOnly: true);
+    if (tracks.length < 100) await collect(yearTerm, 100, strict: true);
+    if (tracks.length < 100) await gatherSeeds(recentOnly: false);
+    if (tracks.length < 100) await collect(query, 150, strict: true, recentOnly: false);
   } else {
-    await collect(yearTerm, 120, strict: true);
+    await collect(yearTerm, 150, strict: true);
+    if (tracks.length < 100) {
+      await collect(yearTerm, 150, strict: true, recentOnly: false);
+    }
+    if (tracks.length < 100) {
+      await collect(query, 150, strict: true, recentOnly: false);
+    }
   }
 
   tracks.sort((a, b) => (b.releaseDate?.millisecondsSinceEpoch ?? 0)
       .compareTo(a.releaseDate?.millisecondsSinceEpoch ?? 0));
   // The Top 10 / 50 / 100 chips slice this list themselves, so it has to
-  // hold more than the smallest of them.
+  // hold at least the largest of them.
   return tracks.take(100).toList();
 });
 

@@ -143,6 +143,8 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
   /// section never blocks the whole page), and artists are never repeated
   /// across sections.
   List<Widget> _buildSubsSlivers() {
+    final songsFull =
+        ref.watch(categoryFullSongsProvider(_query)).value ?? const <MuzoItem>[];
     return [
       _buildHeader(),
 
@@ -156,6 +158,9 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
           ),
         ),
 
+      // ─── Full song list of the category (up to 100) ───
+      if (songsFull.isNotEmpty) _songsSection(songsFull),
+
       const SliverPadding(padding: EdgeInsets.only(bottom: 130)),
     ];
   }
@@ -166,6 +171,10 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
     final l10n = AppLocalizations.of(context);
     final songsAsync = ref.watch(categorySongsProvider(_query));
     final songs = songsAsync.value ?? [];
+    // Full list (up to 100) for the "Songs · See all" section — fetched on
+    // its own so the Home shelves keep their small, cheap pipeline.
+    final songsFull =
+        ref.watch(categoryFullSongsProvider(_query)).value ?? const <MuzoItem>[];
     final albumsAsync = ref.watch(categoryAlbumsProvider(_query));
     final albums = albumsAsync.value ?? [];
     final artistsAsync = ref.watch(categoryArtistsProvider(_query));
@@ -176,6 +185,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
     final podcasts = podcastsAsync.value ?? [];
 
     final hasAnyData = songs.isNotEmpty ||
+        songsFull.isNotEmpty ||
         albums.isNotEmpty ||
         artists.isNotEmpty ||
         tracks.isNotEmpty ||
@@ -206,6 +216,9 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
         SliverToBoxAdapter(
           child: _buildActionBar(songs),
         ),
+
+      // ─── Titres : toute la catégorie, jusqu'à 100 titres ───
+      if (songsFull.isNotEmpty) _songsSection(songsFull),
 
       // ─── State: loading / error / empty / sections ───
       if (isLoading)
@@ -706,24 +719,113 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
 
   // ─── Sections helpers ───
 
-  SliverToBoxAdapter _section(String title, {required Widget child}) {
+  SliverToBoxAdapter _section(
+    String title, {
+    required Widget child,
+    VoidCallback? onSeeAll,
+    String? seeAllLabel,
+  }) {
+    final l10n = AppLocalizations.of(context);
     return SliverToBoxAdapter(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 22, 16, 12),
-            child: Text(
-              title,
-              style: const TextStyle(
-                color: spotifyWhite,
-                fontSize: 17,
-                fontWeight: FontWeight.w700,
-              ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(
+                      color: spotifyWhite,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                if (onSeeAll != null)
+                  GestureDetector(
+                    onTap: onSeeAll,
+                    behavior: HitTestBehavior.opaque,
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 12),
+                      child: Text(
+                        seeAllLabel ?? l10n.seeAll,
+                        style: const TextStyle(
+                          color: Color(0xFF1DDA63),
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
           child,
         ],
+      ),
+    );
+  }
+
+  /// The full song list of the category: a preview row plus a "See all" that
+  /// opens every title the catalogue supplied (up to 100) on the playlist
+  /// page, which is the only screen that renders a list that long.
+  Widget _songsSection(List<MuzoItem> songs) {
+    final l10n = AppLocalizations.of(context);
+    final label = l10n.songs;
+    final title = label.isEmpty
+        ? 'Songs'
+        : label[0].toUpperCase() + label.substring(1);
+    return _section(
+      title,
+      seeAllLabel: '${l10n.seeAll} · ${songs.length}',
+      onSeeAll: songs.isEmpty
+          ? null
+          : () {
+              HapticFeedback.selectionClick();
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => CategoryPlaylistScreen(
+                    title: _title,
+                    songs: songs,
+                    color: _color,
+                    coverUrl: null,
+                  ),
+                ),
+              );
+            },
+      child: SizedBox(
+        height: 64,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          itemCount: songs.length > 12 ? 12 : songs.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 12),
+          itemBuilder: (context, index) {
+            final song = songs[index];
+            final img =
+                song.thumbnails.isNotEmpty ? song.thumbnails.last.url : '';
+            return SizedBox(
+              width: 150,
+              child: SpotifySongChip(
+                imageUrl: img,
+                songTitle: song.title,
+                singerName: song.displayArtist,
+                size: 47,
+                videoId: song.videoId,
+                result: song,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  final handler = ref.read(audioHandlerProvider);
+                  handler.isShuffleModeNotifier.value = false;
+                  handler.playAll(songs, startIndex: index);
+                },
+              ),
+            );
+          },
+        ),
       ),
     );
   }

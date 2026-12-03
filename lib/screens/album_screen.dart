@@ -119,25 +119,53 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
     if (worker != null && worker.tracks.isNotEmpty) return worker;
 
     // The deployed worker's endpoint being dead for these ids, Deezer carries
-    // the same catalogue with a complete tracklist.
-    final fromDeezer = await deezerFuture;
+    // the same catalogue with a complete tracklist. When the caller opened the
+    // page WITHOUT an album name (deep link, "Go to album" on a row that only
+    // carried an id), the lookup used to be skipped outright and the page
+    // rendered its error state — the worker's own title is the name to search
+    // in that case, so a nameless open still resolves.
+    final fromDeezer = await (name.isNotEmpty
+        ? deezerFuture
+        : (worker?.title.trim().isNotEmpty ?? false)
+            ? _deezerByTitle(worker!.title.trim())
+            : Future<AlbumDetails?>.value(null));
     if (fromDeezer != null && fromDeezer.tracks.isNotEmpty) return fromDeezer;
     debugPrint('AlbumScreen: no tracklist for "$name"');
     return worker;
   }
 
-  /// Deezer album looked up by exact (normalized) title match.
+  /// Deezer album looked up by (normalized) title match.
+  ///
+  /// The match accepts an exact hit OR a prefix either way round: Deezer
+  /// appends "Deluxe", "Bonus Track Version" and language suffixes to the same
+  /// album, and requiring byte-equality after normalization rejected those —
+  /// which is how a page ended up saying "no tracklist" for an album Deezer
+  /// had in full. A minimum length keeps the loose branch from matching a
+  /// two-word compilation against a single common word.
   Future<AlbumDetails?> _deezerByTitle(String name) async {
     final deezer = ref.read(deezerApiServiceProvider);
     String clean(String s) =>
         s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
+    final target = clean(name);
+    if (target.isEmpty) return null;
     for (final seed in await deezer.searchAlbums(name, limit: 6)) {
       final id = seed.browseId ?? '';
-      if (!id.startsWith('dz:') || clean(seed.title) != clean(name)) continue;
+      if (!id.startsWith('dz:')) continue;
+      final candidate = clean(seed.title);
+      if (candidate.isEmpty) continue;
+      final matches = candidate == target ||
+          (target.length >= 4 &&
+              candidate.length >= 4 &&
+              (candidate.startsWith('$target ') ||
+                  target.startsWith('$candidate ') ||
+                  candidate.contains(target) ||
+                  target.contains(candidate)));
+      if (!matches) continue;
       final details = await deezer.albumDetails(
         id.substring(3),
-        fallbackTitle: widget.albumName,
-        fallbackThumb: widget.thumbnailUrl,
+        fallbackTitle: widget.albumName ?? seed.title,
+        fallbackThumb: widget.thumbnailUrl ??
+            (seed.thumbnails.isNotEmpty ? seed.thumbnails.last.url : null),
       );
       if (details != null && details.tracks.isNotEmpty) return details;
     }

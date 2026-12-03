@@ -288,6 +288,18 @@ class SearchResultsNotifier
         unawaited(ContentCacheService.instance
             .write('search|$filter|$query', snapshot));
       }
+      // ─── AU MOINS 100 TITRES ───
+      // The backend answers one page (~20 rows) per request, so the Songs chip
+      // used to stop at whatever the first page held. Further pages are pulled
+      // in the BACKGROUND: the first screen is already painted and is never
+      // delayed, and only the backend's own "there is more" flag (the
+      // continuation token) authorises another request.
+      if (filter != 'all' &&
+          filter != 'videos' &&
+          _continuationToken != null &&
+          (state.value?.length ?? 0) < 100) {
+        unawaited(_fillTo100(query, filter));
+      }
     } catch (e, st) {
       // Network failure with a device that still holds content: show the
       // local answer instead of a bare error page.
@@ -321,6 +333,53 @@ class SearchResultsNotifier
     return mounted &&
         ref.read(searchQueryProvider) == query &&
         ref.read(searchFilterProvider) == filter;
+  }
+
+  /// Pulls further pages until 100 titles are on screen or the backend stops
+  /// offering a continuation token. Bounded at 5 pages so a query with a huge
+  /// result set can never spin forever in the background, and guarded by
+  /// [_ownsScreen] + `state.isLoading` so a newer keystroke always wins.
+  Future<void> _fillTo100(String query, String filter) async {
+    if (_isLoadingMore) return;
+    _isLoadingMore = true;
+    try {
+      for (var page = 0; page < 5; page++) {
+        if (!mounted ||
+            state.isLoading ||
+            !_ownsScreen(query, filter) ||
+            _continuationToken == null ||
+            (state.value?.length ?? 0) >= 100) {
+          return;
+        }
+        final current = state.value ?? const <MuzoItem>[];
+        try {
+          final response = await _api.search(
+            query,
+            filter: filter,
+            continuationToken: _continuationToken,
+          );
+          if (!mounted || !_ownsScreen(query, filter)) return;
+          _continuationToken = response.continuationToken;
+          if (response.results.isEmpty) return;
+          state = AsyncValue.data(SearchRelevance.rank(
+            _dedupeSongs([...current, ...response.results]),
+            query,
+            filter,
+          ));
+        } catch (e) {
+          debugPrint(
+              'SearchResultsNotifier: fill-to-100 page $page failed: $e');
+          return;
+        }
+      }
+      final snapshot = state.value ?? const <MuzoItem>[];
+      if (snapshot.isNotEmpty) {
+        unawaited(ContentCacheService.instance
+            .write('search|$filter|$query', snapshot));
+      }
+    } finally {
+      _isLoadingMore = false;
+    }
   }
 
   /// Le tap sur une puce doit tout de suite montrer quelque chose : la
@@ -635,6 +694,82 @@ final categorySongsProvider =
   );
 });
 
+/// Up to 100 real songs for a category page.
+///
+/// Deliberately separate from [categorySongsProvider], which stays small and
+/// cheap because the Home shelves and every sub-category row call it (six
+/// seeds per row): raising that one to 100 would multiply the network work of
+/// the whole Home. This provider exists for the ONE place that must show a
+/// full Top-100-sized list, and it gets there in a single round trip by
+/// searching every seed artist in parallel instead of one after another.
+final categoryFullSongsProvider =
+    FutureProvider.family<List<MuzoItem>, String>((ref, query) async {
+  if (query.isEmpty) return [];
+  ref.watch(curatedArtistsServiceProvider);
+  return ContentCacheService.shelfCached(
+    'catfull1|$query',
+    () => _buildFullCategorySongs(ref, query),
+  );
+});
+
+/// Parallel seed fan-out behind [categoryFullSongsProvider]: every seed is
+/// searched at once, so 14 seeds cost one ~14s wait rather than 14 × 14s.
+/// Each answer is junk-filtered and de-duplicated by video id, and the raw
+/// query itself is always one of the seeds so an uncatalogued category still
+/// fills.
+Future<List<MuzoItem>> _buildFullCategorySongs(Ref ref, String query) async {
+  final api = ref.read(muzoApiServiceProvider);
+  final seen = <String>{};
+  final out = <MuzoItem>[];
+
+  void add(Iterable<MuzoItem> batch) {
+    for (final s in batch) {
+      if (!isActuallyPlayable(s)) continue;
+      if (isJunkSong(s.title)) continue;
+      final key =
+          (s.videoId ?? '${s.title}|${s.displayArtist}').toLowerCase();
+      if (key.isEmpty || seen.contains(key)) continue;
+      seen.add(key);
+      out.add(s);
+    }
+  }
+
+  Future<void> pull(String term) async {
+    try {
+      final r = await api
+          .search(term, filter: 'songs')
+          .timeout(const Duration(seconds: 14));
+      add(r.results);
+    } catch (_) {
+      // One dead seed never empties the list — the others still answer.
+    }
+  }
+
+  final genre = catalogGenreFor(query);
+  final seeds = <String>{
+    if (genre != null) ...await genreSeedArtists(genre),
+    ...seedsFor(query),
+    query,
+  }.toList();
+
+  // Ten seeds in parallel — the same order of magnitude the sub-category
+  // rows already fan out to, so this does not out-rate-limit the worker, while
+  // 10 seeds × ~10-20 titles is what reliably clears 100.
+  await Future.wait([for (final s in seeds.take(10)) pull(s)]);
+
+  // Still short of 100 → one more parallel wave on widened variants of the
+  // term. Cheap (a single wait) and it is what turns a 60-row category into a
+  // full list instead of stopping at whatever the first wave returned.
+  if (out.length < 100) {
+    await Future.wait([
+      for (final term in <String>{'$query hits', '$query songs', '$query official'})
+        pull(term),
+    ]);
+  }
+
+  return out.take(100).toList();
+}
+
 /// The real song pipeline behind a category's main "songs" strip: the genre
 /// chart first, then the curated catalog artists, then
 /// Jamendo/Audius/ytify. Runs online; offline (or on a
@@ -727,7 +862,10 @@ Future<List<MuzoItem>> _buildCategorySongs(Ref ref, String query) async {
         addBatch(_prioritizeWestern(resp.results));
       } catch (_) {}
     }
-    return songs.take(15).toList();
+    // A genre plan that answered nothing must not leave the category blank:
+    // fall through to the artist-driven path below instead of returning []
+    // here. That early return was one of the ways a category came up empty.
+    if (songs.isNotEmpty) return songs.take(100).toList();
   }
 
   // ─── Artist-driven section: a seed artist name — keep artist-scoped path ──
@@ -782,7 +920,7 @@ Future<List<MuzoItem>> _buildCategorySongs(Ref ref, String query) async {
     addBatch(batch);
   }).toList());
 
-  return songs.take(15).toList();
+  return songs.take(100).toList();
 }
 
 /// Loose conformance guard for ytify/iTunes results in a genre section: only
