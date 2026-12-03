@@ -114,42 +114,34 @@ async def _run_ytdlp_get_url(target: str) -> str:
 
     `target` is either a full YouTube watch URL or a `ytsearch1:<query>` string
     (yt-dlp's own title search, which finds a PLAYABLE upload when the specific
-    videoId we were given is unavailable/unplayable).
-
-    Tries several YouTube player clients in order: on a datacenter IP (Render)
-    YouTube bot-checks some clients/videos, and a different `player_client`
-    often clears it. With `YOUTUBE_COOKIES`/`COOKIES_PATH`, authenticated
-    clients work too.
+    videoId we were given is unavailable/unplayable). With
+    `YOUTUBE_COOKIES`/`COOKIES_PATH`, yt-dlp authenticates — which is what lets
+    YouTube work from a datacenter IP (Render) that would otherwise bot-check.
     """
+    cmd = [
+        YT_DLP_BIN,
+        "--no-playlist",
+        "-f", "bestaudio/best",
+        "--get-url",
+        "--no-warnings",
+        "--socket-timeout", "15",
+    ]
     cookies = _cookies_file()
-    last_reason = "no url"
-    for player_client in ("android", "tv", "web", "mweb", "ios"):
-        cmd = [
-            YT_DLP_BIN,
-            "--no-playlist",
-            "-f", "bestaudio/best",
-            "--get-url",
-            "--no-warnings",
-            "--socket-timeout", "15",
-            "--extractor-args", f"youtube:player_client={player_client}",
-        ]
-        if cookies:
-            cmd.extend(["--cookies", cookies])
-        cmd.extend(["--", target])
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
-        for line in stdout.decode("utf-8", "replace").splitlines():
-            line = line.strip()
-            if line.startswith("http"):
-                return line
-        last_reason = (
-            stderr.decode("utf-8", "replace") or stdout.decode("utf-8", "replace")
-        ).strip() or last_reason
-    raise RuntimeError(f"yt-dlp: {last_reason[-400:] or 'no url'}")
+    if cookies:
+        cmd.extend(["--cookies", cookies])
+    cmd.extend(["--", target])
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
+    for line in stdout.decode("utf-8", "replace").splitlines():
+        line = line.strip()
+        if line.startswith("http"):
+            return line
+    reason = (stderr.decode("utf-8", "replace") or stdout.decode("utf-8", "replace")).strip()
+    raise RuntimeError(f"yt-dlp: {reason[-400:] or 'no url'}")
 
 
 async def _resolve_url(
