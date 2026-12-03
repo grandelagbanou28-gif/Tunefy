@@ -27,6 +27,9 @@ const Color _hivefyGreen = Color(0xFF1DDA63);
 // Masquer la section Lecture/Playback dans l'app (réversible : passer à true).
 const bool _kShowPlaybackSection = false;
 
+// Masquer « Sources audio » / _buildSourceHealthCard (réversible : passer à true).
+const bool _kShowAudioSource = false;
+
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
 
@@ -797,23 +800,25 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           _buildDivider(),
 
-          // --- Source Health ---
-          _buildSectionTitle(
-            'Sources audio',
-            subtitle: 'Résolution directe — pas de serveur requis',
-          ),
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _buildSourceHealthCard(context),
-                ],
+          // --- Source Health (Sources audio) masqué ---
+          if (_kShowAudioSource)
+            _buildSectionTitle(
+              'Sources audio',
+              subtitle: 'Résolution directe — pas de serveur requis',
+            ),
+          if (_kShowAudioSource)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildSourceHealthCard(context),
+                  ],
+                ),
               ),
             ),
-          ),
-          _buildDivider(),
+          if (_kShowAudioSource) _buildDivider(),
 
           // --- Playback Section (masquée dans l'app) ---
           if (_kShowPlaybackSection)
