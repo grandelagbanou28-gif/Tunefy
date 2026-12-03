@@ -2677,8 +2677,12 @@ final artistSongsProvider =
 /// visit gets the full list from [artistSongsProvider] and this returns [].
 final artistSongsTopUpProvider =
     FutureProvider.family<List<MuzoItem>, String>((ref, artist) async {
+  try {
   final core = await ref.watch(artistSongsProvider(artist).future);
-  if (core.length >= kMinArtistTracks) return const <MuzoItem>[];
+  if (core.length >= kMinArtistTracks) {
+    debugPrint('Artist top-up "$artist": core already ${core.length}');
+    return const <MuzoItem>[];
+  }
 
   var offline = false;
   try {
@@ -2806,6 +2810,44 @@ final artistSongsTopUpProvider =
     }
   }
 
+  // Plain search fallback: when discovery/resolution left us short (worker
+  // flaky, Deezer thin, artist name odd), broad song searches still fill the
+  // page. Filtered by artist token so we don't leak random songs in.
+  if (core.length + extras.length < kMinArtistTracks) {
+    final broad = <String>{
+      '$name songs',
+      '$name hits',
+      '$name best songs',
+      '$name official audio',
+    };
+    for (final q in broad) {
+      if (core.length + extras.length >= kMinArtistTracks) break;
+      if (stopwatch.elapsed > budget) break;
+      try {
+        final resp = await apiService
+            .search(q, filter: 'songs')
+            .timeout(const Duration(seconds: 15));
+        for (final s in resp.results) {
+          if (s.videoId == null || s.videoId!.isEmpty) continue;
+          final idKey = s.videoId!.toLowerCase();
+          if (seenIds.contains(idKey)) continue;
+          final titleKey = s.title.toLowerCase().trim();
+          if (titleKey.isEmpty || seenTitles.contains(titleKey)) continue;
+          final names = (s.artists ?? const <MuzoArtist>[])
+              .map((a) => a.name)
+              .join(' ')
+              .toLowerCase();
+          final haystack = '${s.displayArtist} $names ${s.title}'.toLowerCase();
+          if (!tokens.any(haystack.contains)) continue;
+          seenIds.add(idKey);
+          seenTitles.add(titleKey);
+          extras.add(s);
+          if (core.length + extras.length >= kMinArtistTracks) break;
+        }
+      } catch (_) {}
+    }
+  }
+
   if (extras.isNotEmpty) {
     try {
       final box = Hive.box('artist_songs_cache');
@@ -2818,6 +2860,10 @@ final artistSongsTopUpProvider =
   debugPrint(
       'Artist top-up "$artist": core=${core.length} +extras=${extras.length}');
   return extras;
+  } catch (e) {
+    debugPrint('Artist top-up error for "$artist": $e');
+    return const <MuzoItem>[];
+  }
 });
 
 /// Every song already on this device performed by [artist] — downloads,
