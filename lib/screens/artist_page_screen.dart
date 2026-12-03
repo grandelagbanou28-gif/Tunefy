@@ -1,6 +1,7 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:hive/hive.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:muzo/models/muzo_item.dart';
 import 'package:muzo/providers/category_providers.dart';
@@ -1813,7 +1814,12 @@ class _ArtistPageScreenState extends ConsumerState<ArtistPageScreen> {
                   );
                   return;
                 }
+                try {
+                  Hive.box('artist_songs_cache')
+                      .delete('artist_songs_${artistName.trim().toLowerCase()}');
+                } catch (_) {}
                 ref.invalidate(artistSongsProvider(artistName));
+                ref.invalidate(artistSongsTopUpProvider(artistName));
                 ref.invalidate(categoryAlbumsProvider(artistName));
               },
               behavior: HitTestBehavior.opaque,

@@ -2347,9 +2347,16 @@ final artistSongsProvider =
       // [artistSongsTopUpProvider] qui la fait grandir en arrière-plan et
       // réécrit ce même cache. Expirer un cache « mince » au bout de 3 h
       // re-plaquait le pipeline complet à chaque visite (25 s de squelettes).
-      final maxAge = offline ? const Duration(days: 365) : const Duration(hours: 72);
-      if (DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(ts)) <
-          maxAge) {
+      final age = DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(ts));
+      final thin = jsonList.length < kMinArtistTracks;
+      // Thin <100 snapshots self-heal quickly; a 72h TTL kept a 3-track cache
+      // around forever when the top-up failed to complete. Full lists keep 72h.
+      final maxAge = offline
+          ? const Duration(days: 365)
+          : thin
+              ? const Duration(minutes: 2)
+              : const Duration(hours: 72);
+      if (age < maxAge) {
         final cachedSongs =
             jsonList.map((j) => MuzoItem.fromJson(Map<String, dynamic>.from(j))).toList();
         // Downloads merged here too: a track downloaded after this snapshot
@@ -2562,6 +2569,38 @@ final artistSongsProvider =
         '$before -> ${songs.length} titles');
   }
 
+  // Quick broad fill: the page is already paintable, but the user expects 100.
+  // Two cheap searches beat waiting on the slow top-up provider.
+  if (songs.length < kMinArtistTracks && !outOfTime()) {
+    final tokens = _artistTokens(searchQuery);
+    final broad = <String>{
+      '$searchQuery songs',
+      '$searchQuery hits',
+      '$searchQuery best songs',
+      '$searchQuery top tracks',
+    };
+    for (final q in broad) {
+      if (songs.length >= kMinArtistTracks || outOfTime()) break;
+      try {
+        final resp = await apiService
+            .search(q, filter: 'songs')
+            .timeout(const Duration(seconds: 12));
+        final filtered = resp.results.where((s) {
+          if (tokens.isEmpty) return true;
+          final names = (s.artists ?? const <MuzoArtist>[])
+              .map((a) => a.name)
+              .join(' ')
+              .toLowerCase();
+          final haystack =
+              '${s.displayArtist} $names ${s.title}'.toLowerCase();
+          return tokens.any(haystack.contains);
+        }).toList();
+        addUnique(filtered);
+      } catch (_) {}
+    }
+    debugPrint('ArtistSongs: "$artist" after broad fill -> ${songs.length}');
+  }
+
   // ─── External API fallbacks — top up to the 100-track goal ───
   // Seulement quand RIEN n'a été trouvé : dès qu'une liste tient, elle part au
   // page et c'est [artistSongsTopUpProvider] qui découvre la suite (Deezer +
@@ -2683,6 +2722,7 @@ final artistSongsTopUpProvider =
     debugPrint('Artist top-up "$artist": core already ${core.length}');
     return const <MuzoItem>[];
   }
+  debugPrint('Artist top-up "$artist": started, core=${core.length}');
 
   var offline = false;
   try {
