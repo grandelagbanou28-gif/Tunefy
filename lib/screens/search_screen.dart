@@ -303,7 +303,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           itemBuilder: (context, index) {
             if (index == results.length) {
               final notifier = ref.read(searchResultsProvider.notifier);
-              if (!notifier.hasMore) return const SizedBox.shrink();
+              // 100 titles are the contract: the notifier tops the list up in
+              // the background, so the manual button is a fallback only while
+              // the list is still short. Past that it is dead weight (and the
+              // user asked never to see it again).
+              if (!notifier.hasMore || results.length >= 100) {
+                return const SizedBox.shrink();
+              }
               return Padding(
                 padding: const EdgeInsets.all(16.0),
                 child: Center(

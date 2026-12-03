@@ -292,12 +292,9 @@ class SearchResultsNotifier
       // The backend answers one page (~20 rows) per request, so the Songs chip
       // used to stop at whatever the first page held. Further pages are pulled
       // in the BACKGROUND: the first screen is already painted and is never
-      // delayed, and only the backend's own "there is more" flag (the
-      // continuation token) authorises another request.
-      if (filter != 'all' &&
-          filter != 'videos' &&
-          _continuationToken != null &&
-          (state.value?.length ?? 0) < 100) {
+      // delayed. Runs with or without a continuation token — without one the
+      // fill widens the query instead of paging it.
+      if ((state.value?.length ?? 0) < 100) {
         unawaited(_fillTo100(query, filter));
       }
     } catch (e, st) {
@@ -339,6 +336,10 @@ class SearchResultsNotifier
   /// offering a continuation token. Bounded at 5 pages so a query with a huge
   /// result set can never spin forever in the background, and guarded by
   /// [_ownsScreen] + `state.isLoading` so a newer keystroke always wins.
+  ///
+  /// Pages are only half the story: the worker often answers a first page and
+  /// no token at all, which used to freeze a search at ~20 rows with no way
+  /// out. [_widenTo100] takes over in that case.
   Future<void> _fillTo100(String query, String filter) async {
     if (_isLoadingMore) return;
     _isLoadingMore = true;
@@ -349,7 +350,7 @@ class SearchResultsNotifier
             !_ownsScreen(query, filter) ||
             _continuationToken == null ||
             (state.value?.length ?? 0) >= 100) {
-          return;
+          break;
         }
         final current = state.value ?? const <MuzoItem>[];
         try {
@@ -360,7 +361,7 @@ class SearchResultsNotifier
           );
           if (!mounted || !_ownsScreen(query, filter)) return;
           _continuationToken = response.continuationToken;
-          if (response.results.isEmpty) return;
+          if (response.results.isEmpty) break;
           state = AsyncValue.data(SearchRelevance.rank(
             _dedupeSongs([...current, ...response.results]),
             query,
@@ -369,8 +370,12 @@ class SearchResultsNotifier
         } catch (e) {
           debugPrint(
               'SearchResultsNotifier: fill-to-100 page $page failed: $e');
-          return;
+          break;
         }
+      }
+      if (!mounted || state.isLoading || !_ownsScreen(query, filter)) return;
+      if ((state.value?.length ?? 0) < 100) {
+        await _widenTo100(query, filter);
       }
       final snapshot = state.value ?? const <MuzoItem>[];
       if (snapshot.isNotEmpty) {
@@ -379,6 +384,40 @@ class SearchResultsNotifier
       }
     } finally {
       _isLoadingMore = false;
+    }
+  }
+
+  /// Tops a search up to 100 by re-querying the same term with one extra
+  /// word (official audio / live / cover / remix / acoustic). Each answer is
+  /// de-duplicated against what is already on screen, so the list only ever
+  /// grows, and the loop stops the moment the target is reached or the screen
+  /// belongs to a newer keystroke.
+  Future<void> _widenTo100(String query, String filter) async {
+    const suffixes = [
+      'official audio',
+      'live',
+      'cover',
+      'remix',
+      'acoustic',
+    ];
+    for (final suffix in suffixes) {
+      if (!mounted || state.isLoading || !_ownsScreen(query, filter)) return;
+      if ((state.value?.length ?? 0) >= 100) return;
+      List<MuzoItem> fresh;
+      try {
+        fresh = (await _api
+                .search('$query $suffix', filter: filter)
+                .timeout(const Duration(seconds: 15)))
+            .results;
+      } catch (_) {
+        // One dead variant never blocks the next one.
+        continue;
+      }
+      if (!mounted || !_ownsScreen(query, filter)) return;
+      if (fresh.isEmpty) continue;
+      final merged = _dedupeSongs([...?state.value, ...fresh]);
+      if (merged.length == (state.value?.length ?? 0)) continue;
+      state = AsyncValue.data(SearchRelevance.rank(merged, query, filter));
     }
   }
 

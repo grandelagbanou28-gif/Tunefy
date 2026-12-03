@@ -2606,7 +2606,7 @@ const Map<String, String> _fr = {
   'listeningRecap': 'Résumé de votre écoute',
   'shareRecap': 'Partager le résumé',
   'goodMorning': 'Bonjour',
-  'goodAfternoon': 'Bonjour',
+  'goodAfternoon': 'Bon après-midi',
   'goodEvening': 'Bonsoir',
   'goodNight': 'Bonne nuit',
   'clearHistory': 'Effacer l\'historique',

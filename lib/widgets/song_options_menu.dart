@@ -398,6 +398,10 @@ class SongOptionsMenu extends ConsumerWidget {
             icon: isDownloaded
                 ? FluentIcons.checkmark_24_regular
                 : FluentIcons.arrow_download_24_regular,
+            // The download action is the one green mark in the menu: it is
+            // the only row that changes the device's state, and the user
+            // recognises it by colour before reading the label.
+            iconColor: const Color(0xFF1DDA63),
             label: isDownloaded ? l10n.removeDownload : l10n.download,
             onTap: () async {
               onClose?.call();

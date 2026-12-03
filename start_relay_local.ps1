@@ -6,6 +6,11 @@ $ErrorActionPreference = 'Continue'
 $env:PORT = '9877'
 $env:RELAY_KEY = ''   # relay local ouvert mais lie a 127.0.0.1 / adb reverse
 
+# Cookies YouTube locaux : sans eux yt-dlp est bot-checke et une recherche
+# par titre prend 75s au lieu de 36s (et echoue plus souvent).
+$cookieFile = Join-Path $env:USERPROFILE 'cookies.txt'
+if (Test-Path $cookieFile) { $env:COOKIES_PATH = $cookieFile }
+
 Write-Host "=== Tunefy local relay ===" -ForegroundColor Cyan
 
 if (-not (Get-Command python -ErrorAction SilentlyContinue)) { Write-Error "python introuvable dans PATH."; exit 1 }

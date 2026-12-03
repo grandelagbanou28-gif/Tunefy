@@ -283,6 +283,14 @@ class StreamExtractionService {
           artist: item.displayArtist,
           durationSeconds: item.durationSeconds,
         );
+        // A seed has no YouTube id, so `_preResolveUrl` can only come back
+        // empty for it: warm the relay in the BACKGROUND instead of making
+        // the user wait out a `ytsearch1` search (measured 36s) on the first
+        // tap. The resolved link lands in the disk cache that
+        // `getStreamUrlByTitle` consults first, so the tap plays instantly.
+        if (url == null && isMetadataSeedId(videoId)) {
+          warmSeed(videoId, title: item.title, artist: item.displayArtist);
+        }
         final updated =
             url != null ? item.copyWith(audioUrl: url) : null;
         if (updated != null) {
@@ -300,6 +308,44 @@ class StreamExtractionService {
       await Future.wait(futures, eagerError: false);
     }
     return out;
+  }
+
+  // ─── Préchauffage des seeds (arrière-plan) ───────────────────────────────
+  // One `ytsearch1` search per seed costs ~36s on the relay. Running them
+  // inline would stall the shelf gate for minutes, so they are kicked off
+  // fire-and-forget with a small concurrency cap: the relay spawns one yt-dlp
+  // per request, and three at once already saturates a home row's worth of
+  // pending titles without queueing the tap the user is actually waiting on.
+  static final Set<String> _warming = <String>{};
+  static int _warmInFlight = 0;
+  static const int _warmMaxConcurrent = 3;
+
+  /// Resolves [videoId] (a metadata seed) through the relay in the
+  /// background and stores the result in the disk cache. No-ops when the
+  /// relay is already working on it or when the cap is reached — a later
+  /// shelf refresh picks up whatever was skipped.
+  static void warmSeed(String videoId, {String? title, String? artist}) {
+    if (videoId.isEmpty || title == null || title.isEmpty) return;
+    if (_warming.contains(videoId)) return;
+    if (_warmInFlight >= _warmMaxConcurrent) return;
+    _warming.add(videoId);
+    _warmInFlight++;
+    unawaited(() async {
+      try {
+        final url = await _getYtDlpStreamUrl(videoId, title: title, artist: artist)
+            .timeout(const Duration(seconds: 85));
+        if (url != null && url.isNotEmpty) {
+          await _cacheStreamUrl(videoId, url);
+          _recordOk('ytdlp');
+          debugPrint('StreamExtraction: warmed seed $videoId');
+        }
+      } catch (_) {
+        // Background warm-up: a miss only means the tap resolves itself.
+      } finally {
+        _warmInFlight--;
+        _warming.remove(videoId);
+      }
+    }());
   }
 
   static String _cleanArtist(String artist) {
@@ -369,7 +415,18 @@ class StreamExtractionService {
     return cleaned.isNotEmpty ? cleaned : title;
   }
 
+  /// fast-saavn.vercel.app is answering `402 DEPLOYMENT_DISABLED` — the
+  /// project is switched off upstream, not rate-limited. Re-asking it on every
+  /// track (two attempts, two round trips) is what still read as "Vercel fails
+  /// again": park it for the session after the first hard refusal instead of
+  /// paying for it on every single resolve.
+  static DateTime? _saavnDisabledUntil;
+
   static Future<String?> getSaavnStreamUrl(String title, String artist, {int? durationSeconds}) async {
+    final disabledUntil = _saavnDisabledUntil;
+    if (disabledUntil != null && DateTime.now().isBefore(disabledUntil)) {
+      return null;
+    }
     final cleanTitle = _cleanTitle(title, artist);
     final cleanArtist = _cleanArtist(artist);
     String? durationString;
@@ -431,6 +488,17 @@ class StreamExtractionService {
           validateStatus: (status) => true,
         ),
       );
+      if (response.statusCode == 402 ||
+          (response.data != null &&
+              response.data!
+                  .toLowerCase()
+                  .contains('deployment_disabled'))) {
+        // Hard refusal from the host, not a content miss: stop asking.
+        _saavnDisabledUntil = DateTime.now().add(const Duration(hours: 6));
+        debugPrint('SaavnExtraction: fast-saavn disabled upstream (402) — '
+            'parked for 6h');
+        return null;
+      }
       if (response.statusCode == 200 && response.data != null) {
         final path = response.data!.trim();
         // Reject Saavn-proxy failure bodies so we never build a broken URL on
@@ -888,10 +956,12 @@ static Future<String?> ensurePlayableUrl(
       });
       final resp = await client
           .get(uri)
-          // yt-dlp needs 10-20s to extract a page on a cold cache; the caller's
-          // 30s race budget governs, so stay just under it rather than cutting
-          // a working resolve short.
-          .timeout(const Duration(seconds: 28));
+          // yt-dlp needs 10-20s to extract a page on a cold cache, and a
+          // title-only resolve (ytsearch1) measures 36s with cookies / 75s
+          // without on the PC. The relay itself allows 90s, so staying under
+          // it at 28s guaranteed a timeout on every seed that has no real
+          // videoId — the exact "no sound" failure.
+          .timeout(const Duration(seconds: 85));
       if (resp.statusCode == 200) {
         final body = (jsonDecode(resp.body) as Map).cast<String, dynamic>();
         final url = body['url'] as String?;
@@ -1825,6 +1895,20 @@ static Future<String?> ensurePlayableUrl(
     }
     final cleanArtist = _cleanArtist(artist ?? '');
     final attempts = <(String, Future<String?>)>[
+      // ─── LE SEUL VRAI SOURCE POUR UN SEED ───
+      // A `dz_`/`it_` seed is not a YouTube id, so every id-based resolver is
+      // structurally unable to answer for it. Saavn's proxy is dead and
+      // Jamendo/Audius only carry Creative-Commons catalogues, which is why
+      // this function used to end at "no title source for seed …" and the
+      // player went silent on almost every track. The relay does a
+      // `ytsearch1` title search (local PC first via adb reverse, then the
+      // cloud relay), which finds a playable upload of the actual song.
+      if (!avoidSources.contains('ytdlp') && !_isDown('ytdlp'))
+        (
+          'ytdlp',
+          _quiet(_getYtDlpStreamUrl(videoId, title: title, artist: cleanArtist)
+              .timeout(const Duration(seconds: 80)))
+        ),
       if (!avoidSources.contains('saavn') && !_isDown('saavn'))
         (
           'saavn',
@@ -1856,6 +1940,42 @@ static Future<String?> ensurePlayableUrl(
       if (url == null || url.isEmpty) return null;
       hitSource ??= label;
       return url;
+    }
+
+    // The relay gets a 12s head start. Jamendo and Audius answer by fuzzy
+    // title match against Creative-Commons catalogues, so they can hand back
+    // A track in three seconds — just not THIS track. Letting them win the
+    // race outright traded the correct song for speed; after the window the
+    // relay is still running and simply competes with the rest.
+    final relayEntry =
+        attempts.where((a) => a.$1 == 'ytdlp').toList();
+    if (relayEntry.isEmpty) {
+      // Relay parked or excluded: straight to the remaining sources, no head
+      // start to wait for.
+      final plain =
+          await _race(attempts.map((a) => guarded(a.$1, a.$2)).toList());
+      if (plain != null && hitSource != null) {
+        _recordOk(hitSource!);
+        isSaavnCache[videoId] = hitSource == 'saavn';
+        await _cacheStreamUrl(videoId, plain);
+        return plain;
+      }
+      for (final a in attempts) {
+        _recordFail(a.$1, threshold: 6);
+      }
+      debugPrint('StreamExtraction: no title source for seed $videoId');
+      return null;
+    }
+    final relayTask = relayEntry.first.$2;
+    final early = await relayTask
+        .timeout(const Duration(seconds: 12), onTimeout: () => null);
+    if (early != null && early.isNotEmpty) {
+      hitSource ??= 'ytdlp';
+      _recordOk('ytdlp');
+      debugPrint('StreamExtraction: seed $videoId streamed via ytdlp (head start)');
+      isSaavnCache[videoId] = false;
+      await _cacheStreamUrl(videoId, early);
+      return early;
     }
 
     final winner =

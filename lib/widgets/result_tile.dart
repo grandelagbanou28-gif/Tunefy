@@ -12,6 +12,7 @@ import 'package:muzo/screens/playlist_screen.dart';
 import 'package:muzo/screens/channel_screen.dart';
 import 'package:muzo/screens/album_screen.dart';
 import 'package:muzo/screens/video_player_screen.dart';
+import 'package:muzo/widgets/brand_badge.dart';
 import 'package:muzo/widgets/song_options_menu.dart';
 import 'package:muzo/utils/page_routes.dart';
 import 'package:muzo/utils/song_navigation.dart';
@@ -134,37 +135,52 @@ class ResultTile extends ConsumerWidget {
                         ),
                       ],
                     ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(6),
-                      child: imageUrl.isNotEmpty
-                          ? CachedNetworkImage(
-                              imageUrl: imageUrl,
-                              height: height,
-                              fit: BoxFit.fitHeight,
-                              placeholder: (context, url) => Container(
+                    child: BrandBadged(
+                      // Same corner mark as every Home cover, on the search
+                      // thumbnails too — one brand treatment for all artwork.
+                      imageUrl: imageUrl.isNotEmpty ? imageUrl : null,
+                      badgeSize: 13,
+                      inset: 4,
+                      opacity: 0.9,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: imageUrl.isNotEmpty
+                            ? CachedNetworkImage(
+                                imageUrl: imageUrl,
+                                height: height,
+                                fit: BoxFit.fitHeight,
+                                placeholder: (context, url) => Container(
+                                  height: height,
+                                  width: defaultWidth,
+                                  color: Colors.grey[900],
+                                ),
+                                errorWidget: (context, url, error) =>
+                                    Container(
+                                  height: height,
+                                  width: defaultWidth,
+                                  color: Colors.grey[900],
+                                  child: const Icon(
+                                    FluentIcons.error_circle_24_regular,
+                                    size: 20,
+                                  ),
+                                ),
+                              )
+                            : Container(
                                 height: height,
                                 width: defaultWidth,
-                                color: Colors.grey[900],
-                              ),
-                              errorWidget: (context, url, error) => Container(
-                                height: height,
-                                width: defaultWidth,
-                                color: Colors.grey[900],
-                                child: const Icon(
-                                  FluentIcons.error_circle_24_regular,
-                                  size: 20,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .surfaceContainerHighest
+                                    .withValues(alpha: 0.3),
+                                child: Icon(
+                                  FluentIcons.music_note_2_24_regular,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurface
+                                      .withValues(alpha: 0.3),
                                 ),
                               ),
-                            )
-                          : Container(
-                              height: height,
-                              width: defaultWidth,
-                              color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
-                              child: Icon(
-                                FluentIcons.music_note_2_24_regular,
-                                color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.3),
-                              ),
-                            ),
+                      ),
                     ),
                   );
                 },

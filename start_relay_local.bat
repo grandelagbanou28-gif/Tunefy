@@ -8,6 +8,10 @@ REM Pas de RELAY_KEY : le relay local est ouvert mais lie a 127.0.0.1 / adb reve
 set PORT=9877
 set RELAY_KEY=
 
+REM Cookies YouTube locaux : sans eux yt-dlp est bot-checke et une recherche
+REM par titre prend 75s au lieu de 36s (et echoue plus souvent).
+if exist "%USERPROFILE%\cookies.txt" set COOKIES_PATH=%USERPROFILE%\cookies.txt
+
 echo === Tunefy local relay ===
 
 where python >nul 2>&1

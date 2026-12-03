@@ -5,6 +5,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:muzo/l10n/app_localizations.dart';
 import 'package:muzo/models/muzo_item.dart';
 import 'package:muzo/providers/player_provider.dart';
+import 'package:muzo/screens/artist_page_screen.dart';
+import 'package:muzo/utils/page_routes.dart';
+import 'package:muzo/widgets/brand_badge.dart';
 import 'package:muzo/widgets/song_options_menu.dart';
 
 const Color spotifyWhite = Color(0xffFFFFFF);
@@ -63,7 +66,18 @@ Widget _chipImage(String source, double size,
           ),
   );
   if (circle) return ClipOval(child: box);
-  return box;
+  // The brand mark every Home row carries, now on EVERY song artwork in the
+  // app — album, artist, category, playlists — scaled to the chip so it stays
+  // a corner mark instead of a watermark. No badge on avatars: a circle reads
+  // as a person, not a cover.
+  if (!isNetwork) return box;
+  return BrandBadged(
+    imageUrl: source,
+    badgeSize: (size * 0.34).clamp(9.0, 22.0),
+    inset: 3,
+    opacity: 0.9,
+    child: box,
+  );
 }
 
 class SpotifySongChip extends ConsumerWidget {
@@ -107,12 +121,30 @@ class SpotifySongChip extends ConsumerWidget {
     this.downloaded = false,
   });
 
+  /// Opens the artist page for [singerName]. Guarded: an empty name (some
+  /// feeds carry none) must not push a blank page.
+  void _openArtist(BuildContext context) {
+    final name = singerName.trim();
+    if (name.isEmpty) return;
+    HapticFeedback.selectionClick();
+    Navigator.of(context).push(
+      SlidePageRoute(
+        page: ArtistPageScreen(artistName: name),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final currentId =
         ref.watch(currentMediaItemProvider).valueOrNull?.id;
     final isCurrent = videoId != null && videoId == currentId;
     final titleColor = isCurrent ? spotifyGreen : spotifyWhite;
+    // Every song row opens the artist's page when its name is tapped — the
+    // one screen that guarantees the full catalogue (100+ titles). Call sites
+    // can still override it, but leaving it null used to make the name a dead
+    // label on most of the app.
+    final singerTap = onSingerTap ?? () => _openArtist(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 15),
       child: GestureDetector(
@@ -195,7 +227,7 @@ class SpotifySongChip extends ConsumerWidget {
                                 // Only taps directly on the artist-name text
                                 // navigate; the rest of the row plays the song.
                                 behavior: HitTestBehavior.translucent,
-                                onTap: onSingerTap,
+                                onTap: singerTap,
                                 child: Row(
                                   children: [
                                     Flexible(

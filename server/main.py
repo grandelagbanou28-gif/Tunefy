@@ -130,12 +130,16 @@ async def _run_ytdlp_get_url(target: str) -> str:
     if cookies:
         cmd.extend(["--cookies", cookies])
     cmd.extend(["--", target])
+    # ytsearch1 has to fetch a results page AND extract formats: measured 36s
+    # with cookies and 75s without on this PC. The old 30s budget killed it
+    # every single time, which is why /stream answered "no url" for every
+    # title-only request (the dz_ seeds have no real videoId to fall back on).
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
+    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=90)
     for line in stdout.decode("utf-8", "replace").splitlines():
         line = line.strip()
         if line.startswith("http"):
@@ -163,10 +167,18 @@ async def _resolve_url(
         if cached:
             return cached
 
-    targets = [f"https://www.youtube.com/watch?v={video_id}"]
+    # A metadata seed (dz_4287297962, it_123 …) is not a YouTube id: probing
+    # `watch?v=<seed>` burns a full yt-dlp run (10-30s) on a URL that cannot
+    # exist before the title search even starts. Only real 11-char ids are
+    # worth the direct attempt.
+    targets = []
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        targets.append(f"https://www.youtube.com/watch?v={video_id}")
     clean_query = (query or "").strip()
     if clean_query:
         targets.append(f"ytsearch1:{clean_query}")
+    if not targets:
+        raise RuntimeError(f"no target for videoId={video_id}")
 
     last_exc: Optional[Exception] = None
     for target in targets:

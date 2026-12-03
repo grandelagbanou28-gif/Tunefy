@@ -164,6 +164,9 @@ class _NewReleasesScreenState extends ConsumerState<NewReleasesScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Rebuilds every row when the track changes, so the green "now playing"
+    // highlight follows playback instead of staying on the first tap.
+    _currentPlayingId = ref.watch(currentMediaItemProvider).valueOrNull?.id;
     // Each section keeps its own type: the chip decides which ones are shown,
     // it never relabels one type's list with another's items.
     final showTracks = _selectedType == 'all' || _selectedType == 'track';
@@ -326,6 +329,9 @@ class _NewReleasesScreenState extends ConsumerState<NewReleasesScreen> {
         : _artists;
     final hasContent = _allItems.isNotEmpty;
     if (!hasContent) return const SizedBox.shrink();
+    // Watched (not read) so the button flips between play and pause while the
+    // list keeps playing: reading it once left the icon frozen on ▶.
+    final playing = ref.watch(isPlayingProvider).valueOrNull ?? false;
 
     Future<void> run({required bool shuffle}) async {
       if (tracks.isEmpty) return;
@@ -366,11 +372,24 @@ class _NewReleasesScreenState extends ConsumerState<NewReleasesScreen> {
           ),
           const SizedBox(width: 14),
           ReleaseRoundButton(
-            icon: Icons.play_arrow_rounded,
+            icon: playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
             color: spotifyBlack,
             background: spotifyGreen,
             size: 30,
-            onTap: tracks.isEmpty ? null : () => run(shuffle: false),
+            onTap: () {
+              final handler = ref.read(audioHandlerProvider);
+              // Playing → pause (the ▶ becomes ⏸ in place). Paused with a
+              // track loaded → resume, never restart from the first title.
+              if (playing) {
+                handler.pause();
+                return;
+              }
+              if (ref.read(currentMediaItemProvider).valueOrNull != null) {
+                handler.resume();
+                return;
+              }
+              run(shuffle: false);
+            },
           ),
           const SizedBox(width: 14),
           Text(
@@ -566,16 +585,19 @@ class _NewReleasesScreenState extends ConsumerState<NewReleasesScreen> {
   /// resolved track still lights up.
   String? _playingIdFor(ReleaseItem item) {
     final resolved = _resolvedIds[item.title.toLowerCase()];
-    if (resolved != null) return resolved;
-    final current = ref.read(currentMediaItemProvider).valueOrNull;
+    final currentId = _currentPlayingId;
     final title = item.title.toLowerCase();
-    if (current != null &&
+    if (currentId != null &&
         title.isNotEmpty &&
-        current.title.toLowerCase() == title) {
-      return current.id;
+        ref.read(currentMediaItemProvider).valueOrNull?.title.toLowerCase() ==
+            title) {
+      return currentId;
     }
-    return null;
+    return resolved;
   }
+
+  /// Id of the track currently loaded in the player, watched in [build].
+  String? _currentPlayingId;
 
   final Map<String, String> _resolvedIds = {};
 
