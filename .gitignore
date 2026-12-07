@@ -129,3 +129,8 @@ packages/*/pubspec.lock
 debug.keystore
 *.keystore
 *.jks
+
+# Node (Vercel worker / tooling)
+node_modules/
+.vercel/
+
