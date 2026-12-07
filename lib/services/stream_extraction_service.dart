@@ -1985,21 +1985,47 @@ static Future<String?> ensurePlayableUrl(
       return cached;
     }
     final cleanArtist = _cleanArtist(artist ?? '');
-    final attempts = <(String, Future<String?>)>[
-      // ─── LE SEUL VRAI SOURCE POUR UN SEED ───
-      // A `dz_`/`it_` seed is not a YouTube id, so every id-based resolver is
-      // structurally unable to answer for it. Saavn's proxy is dead and
-      // Jamendo/Audius only carry Creative-Commons catalogues, which is why
-      // this function used to end at "no title source for seed …" and the
-      // player went silent on almost every track. The relay does a
-      // `ytsearch1` title search (local PC first via adb reverse, then the
-      // cloud relay), which finds a playable upload of the actual song.
-      if (!avoidSources.contains('ytdlp') && !_isDown('ytdlp'))
-        (
-          'ytdlp',
-          _quiet(_getYtDlpStreamUrl(videoId, title: title, artist: cleanArtist)
-              .timeout(const Duration(seconds: 80)))
-        ),
+
+    // 1) Relay first (local PC via adb reverse, then cloud). This is the only
+    // source that resolves the exact requested song via ytsearch1.
+    if (!avoidSources.contains('ytdlp') && !_isDown('ytdlp')) {
+      final relayUrl = await _quiet(
+        _getYtDlpStreamUrl(videoId, title: title, artist: cleanArtist)
+            .timeout(const Duration(seconds: 80)),
+      );
+      if (relayUrl != null && relayUrl.isNotEmpty) {
+        _recordOk('ytdlp');
+        debugPrint('StreamExtraction: seed $videoId streamed via ytdlp');
+        isSaavnCache[videoId] = false;
+        await _cacheStreamUrl(videoId, relayUrl);
+        return relayUrl;
+      }
+      _recordFail('ytdlp', threshold: 6);
+    }
+
+    // 2) Correct-song fallback: find a real YouTube video id for this title and
+    // run the normal on-device cascade. Preferred over CC catalogues because
+    // Jamendo/Audius do fuzzy matching and can return a different track.
+    final ytId = await _findYoutubeIdForTitle(title, cleanArtist);
+    if (ytId != null && ytId.isNotEmpty && !isMetadataSeedId(ytId)) {
+      debugPrint(
+          'StreamExtraction: seed $videoId -> yt $ytId via title search');
+      final viaYt = await getStreamUrl(
+        ytId,
+        title: title,
+        artist: cleanArtist,
+        durationSeconds: durationSeconds,
+        avoidSources: avoidSources,
+      );
+      if (viaYt != null && viaYt.isNotEmpty) {
+        await _cacheStreamUrl(videoId, viaYt);
+        return viaYt;
+      }
+    }
+
+    // 3) Last resort only: CC/catalogue sources. Fast but fuzzy — they may
+    // return a different track, so they never outrank the real song above.
+    final fuzzyAttempts = <(String, Future<String?>)>[
       if (!avoidSources.contains('saavn') && !_isDown('saavn'))
         (
           'saavn',
@@ -2019,89 +2045,29 @@ static Future<String?> ensurePlayableUrl(
           _quiet(_getAudiusFallbackUrl(title, cleanArtist)
               .timeout(const Duration(seconds: 14)))
         ),
-      // NOTE: Deezer is intentionally absent. It only ever answered with a 30s
-      // `dzPreview` extract, which played, stopped mid-chorus and read as a
-      // broken player. Full-length sources only from here on.
     ];
-    if (attempts.isEmpty) return null;
-
-    String? hitSource;
-    Future<String?> guarded(String label, Future<String?> task) async {
-      final url = await task;
-      if (url == null || url.isEmpty) return null;
-      hitSource ??= label;
-      return url;
-    }
-
-    // The relay gets a 12s head start. Jamendo and Audius answer by fuzzy
-    // title match against Creative-Commons catalogues, so they can hand back
-    // A track in three seconds — just not THIS track. Letting them win the
-    // race outright traded the correct song for speed; after the window the
-    // relay is still running and simply competes with the rest.
-    final relayEntry =
-        attempts.where((a) => a.$1 == 'ytdlp').toList();
-    if (relayEntry.isEmpty) {
-      // Relay parked or excluded: straight to the remaining sources, no head
-      // start to wait for.
-      final plain =
-          await _race(attempts.map((a) => guarded(a.$1, a.$2)).toList());
-      if (plain != null && hitSource != null) {
-        _recordOk(hitSource!);
-        isSaavnCache[videoId] = hitSource == 'saavn';
-        await _cacheStreamUrl(videoId, plain);
-        return plain;
+    if (fuzzyAttempts.isNotEmpty) {
+      String? hitSource;
+      Future<String?> guarded(String label, Future<String?> task) async {
+        final url = await task;
+        if (url == null || url.isEmpty) return null;
+        hitSource ??= label;
+        return url;
       }
-      for (final a in attempts) {
+      final winner =
+          await _race(fuzzyAttempts.map((a) => guarded(a.$1, a.$2)).toList());
+      if (winner != null && hitSource != null) {
+        _recordOk(hitSource!);
+        debugPrint('StreamExtraction: seed $videoId streamed via $hitSource (fuzzy fallback)');
+        isSaavnCache[videoId] = hitSource == 'saavn';
+        await _cacheStreamUrl(videoId, winner);
+        return winner;
+      }
+      for (final a in fuzzyAttempts) {
         _recordFail(a.$1, threshold: 6);
       }
-      debugPrint('StreamExtraction: no title source for seed $videoId');
-      return null;
-    }
-    final relayTask = relayEntry.first.$2;
-    final early = await relayTask
-        .timeout(const Duration(seconds: 12), onTimeout: () => null);
-    if (early != null && early.isNotEmpty) {
-      hitSource ??= 'ytdlp';
-      _recordOk('ytdlp');
-      debugPrint('StreamExtraction: seed $videoId streamed via ytdlp (head start)');
-      isSaavnCache[videoId] = false;
-      await _cacheStreamUrl(videoId, early);
-      return early;
     }
 
-    final winner =
-        await _race(attempts.map((a) => guarded(a.$1, a.$2)).toList());
-    if (winner != null && hitSource != null) {
-      _recordOk(hitSource!);
-      debugPrint('StreamExtraction: seed $videoId streamed via $hitSource');
-      isSaavnCache[videoId] = hitSource == 'saavn';
-      await _cacheStreamUrl(videoId, winner);
-      return winner;
-    }
-    // PC relay off / cloud bot-checked / CC catalogues empty: last resort is
-    // to FIND a real YouTube upload for this title and run the normal
-    // on-device cascade on it. The phone's own IP is often not datacenter-
-    // blocked the way Render is, so this recovers playback when the user is
-    // away from their PC.
-    final ytId = await _findYoutubeIdForTitle(title, cleanArtist);
-    if (ytId != null && ytId.isNotEmpty && !isMetadataSeedId(ytId)) {
-      debugPrint(
-          'StreamExtraction: seed $videoId -> yt $ytId via title search');
-      final viaYt = await getStreamUrl(
-        ytId,
-        title: title,
-        artist: cleanArtist,
-        durationSeconds: durationSeconds,
-        avoidSources: avoidSources,
-      );
-      if (viaYt != null && viaYt.isNotEmpty) {
-        await _cacheStreamUrl(videoId, viaYt);
-        return viaYt;
-      }
-    }
-    for (final a in attempts) {
-      _recordFail(a.$1, threshold: 6);
-    }
     debugPrint('StreamExtraction: no title source for seed $videoId');
     return null;
   }
