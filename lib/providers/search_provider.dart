@@ -84,17 +84,17 @@ class SearchResultsNotifier
     // ─── CHIEN DE GARDE ───
     // Mesuré sur l'appareil (2026-10-15) : les 6 rayons répondaient 200 avec
     // des résultats et l'écran restait malgré tout en rotation des minutes.
-    // Plus AUCUNE étape ne peut laisser `loading` : au bout de 20 s on sort
+    // Plus AUCUNE étape ne peut laisser `loading` : au bout de 35 s on sort
     // sur un état affichable au lieu d'une rotation éternelle.
     // Évolué le même jour : « la barre de recherche ne filtre rien ». Le
     // watchdog rendait une liste VIDE, donc l'écran « aucun résultat » ; alors
     // que la dernière réponse réseau de cette requête dort dans le cache
     // local. Il la sert désormais, et il ne se déclenche plus dès qu'un rayon
     // a publié (l'état n'est plus `loading`).
-    final watchdog = Timer(const Duration(seconds: 20), () {
+    final watchdog = Timer(const Duration(seconds: 35), () {
       if (!mounted || !state.isLoading) return;
       debugPrint('SearchResultsNotifier: WATCHDOG — "$query" ($filter) '
-          'bloquée depuis 20 s, sortie forcée sur le cache local');
+          'bloquée depuis 35 s, sortie forcée sur le cache local');
       unawaited(_rescueFromCache(query, filter));
     });
     // Offline: never wait on the network. Search the local library plus the

@@ -608,9 +608,8 @@ class MuzoApiService {
       debugPrint('YOUTUBE_API SEARCH Request: $uri');
       http.Response? response;
       // Mesuré sur l'appareil : ce worker répond en 1-3 s quand il a chaud,
-      // 8-15 s quand il doit relancer un scrape YouTube. Couper à 8 s faisait
-      // échouer TOUTES les recherches (« attempt 1 error: TimeoutException »)
-      // et vidait les sections. 12 s par essai, deux essais maximum.
+      // 8-15 s quand il doit relancer un scrape YouTube. Vercel cold/slow
+      // scrapes can take ~25s (observed), so 12s cut successful responses.
       for (var attempt = 1; attempt <= 2; attempt++) {
         try {
           response = await _client
@@ -618,7 +617,7 @@ class MuzoApiService {
                 uri,
                 headers: _ytHeaders,
               )
-              .timeout(const Duration(seconds: 12));
+              .timeout(const Duration(seconds: 28));
         } catch (e) {
           debugPrint('YOUTUBE_API SEARCH attempt $attempt error: $e');
           if (attempt < 2) {
