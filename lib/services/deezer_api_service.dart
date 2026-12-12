@@ -25,6 +25,23 @@ class DeezerApiService {
   static const String _base = 'https://api.deezer.com';
   static const Duration _timeout = Duration(seconds: 10);
 
+  /// GET avec repli : sur un Wi-Fi public instable, un appel sur trois part
+  /// en timeout (mesuré le 2026-12-12 : Deezer répond en 2,5 s puis
+  /// timeout 10 s d'affilée depuis le même PC). Trois essais rapprochés
+  /// doublent le taux de réussite ; le budget global reste porté par les
+  /// `.timeout()` des providers, qui coupent la boucle si le réseau est
+  /// vraiment mort.
+  Future<http.Response> _get(Uri uri, {Duration timeout = _timeout}) async {
+    for (var attempt = 0; ; attempt++) {
+      try {
+        return await http.get(uri).timeout(timeout);
+      } catch (_) {
+        if (attempt >= 2) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 350 * (attempt + 1)));
+      }
+    }
+  }
+
   // ── Search ────────────────────────────────────────────────────────────────
 
   /// Real catalog search. Never throws — failures return [] so callers can
@@ -35,7 +52,7 @@ class DeezerApiService {
     try {
       final uri = Uri.parse(
           '$_base/search/track?q=${Uri.encodeComponent(q)}&limit=$limit');
-      final resp = await http.get(uri).timeout(_timeout);
+      final resp = await _get(uri);
       if (resp.statusCode != 200) {
         debugPrint('Deezer non-200: ${resp.statusCode}');
         return const [];
@@ -87,7 +104,7 @@ class DeezerApiService {
     try {
       final uri = Uri.parse(
           '$_base/search/album?q=${Uri.encodeComponent(q)}&limit=$limit');
-      final resp = await http.get(uri).timeout(_timeout);
+      final resp = await _get(uri);
       if (resp.statusCode != 200) return const [];
       final data = jsonDecode(resp.body) as Map<String, dynamic>;
       final albums = data['data'] as List? ?? [];
@@ -168,7 +185,7 @@ class DeezerApiService {
       final results = await Future.wait(genreIds.map((id) async {
         try {
           final uri = Uri.parse('$_base/chart/$id/tracks?limit=15');
-          final resp = await http.get(uri).timeout(_timeout);
+          final resp = await _get(uri);
           if (resp.statusCode != 200) return const <MuzoItem>[];
           final body = jsonDecode(resp.body) as Map<String, dynamic>;
           final tracks = body['data'] as List? ?? [];
@@ -247,7 +264,7 @@ class DeezerApiService {
             if (id == null || id.isEmpty) return const <MuzoItem>[];
             final uri = Uri.parse(
                 '$_base/artist/$id/albums?order=$_albumOrderDesc&limit=30');
-            final resp = await http.get(uri).timeout(_timeout);
+            final resp = await _get(uri);
             if (resp.statusCode != 200) return const <MuzoItem>[];
             final body = jsonDecode(resp.body) as Map<String, dynamic>;
             final albums = body['data'] as List? ?? [];
@@ -302,7 +319,7 @@ class DeezerApiService {
   Future<List<MuzoItem>> _chartAlbums(int genreId) async {
     try {
       final uri = Uri.parse('$_base/chart/$genreId/albums?limit=40');
-      final resp = await http.get(uri).timeout(_timeout);
+      final resp = await _get(uri);
       if (resp.statusCode != 200) return const [];
       final body = jsonDecode(resp.body) as Map<String, dynamic>;
       final albums = body['data'] as List? ?? [];
@@ -329,7 +346,7 @@ class DeezerApiService {
     if (_cachedGenreIds != null) return _cachedGenreIds!;
     try {
       final uri = Uri.parse('$_base/genre?limit=20');
-      final resp = await http.get(uri).timeout(_timeout);
+      final resp = await _get(uri);
       if (resp.statusCode != 200) return const [];
       final body = jsonDecode(resp.body) as Map<String, dynamic>;
       final genres = body['data'] as List? ?? [];
@@ -355,7 +372,7 @@ class DeezerApiService {
   Future<List<MuzoItem>> topTracks({int limit = 40}) async {
     try {
       final uri = Uri.parse('$_base/chart/0/tracks?limit=$limit');
-      final resp = await http.get(uri).timeout(_timeout);
+      final resp = await _get(uri);
       if (resp.statusCode != 200) return const [];
       final body = jsonDecode(resp.body) as Map<String, dynamic>;
       final tracks = body['data'] as List? ?? [];
@@ -443,7 +460,7 @@ class DeezerApiService {
       // This rescue call is what fills a thin section, and on the phone's
       // network it was the one that kept hitting the 10s ceiling and returned
       // nothing (the same URL answers in ~1s from a healthy connection).
-      final resp = await http.get(uri).timeout(const Duration(seconds: 14));
+      final resp = await _get(uri, timeout: const Duration(seconds: 14));
       if (resp.statusCode != 200) return const [];
       final body = jsonDecode(resp.body) as Map<String, dynamic>;
       return (body['data'] as List? ?? [])
@@ -547,7 +564,7 @@ class DeezerApiService {
       final rows = await Future.wait(batch.map((id) async {
         try {
           final resp =
-              await http.get(Uri.parse('$_base/album/$id')).timeout(_timeout);
+              await _get(Uri.parse('$_base/album/$id'));
           if (resp.statusCode != 200) return null;
           return _albumToMuzo(
               jsonDecode(resp.body) as Map<String, dynamic>);
@@ -566,7 +583,7 @@ class DeezerApiService {
   Future<List<MuzoItem>> topArtists({int limit = 40}) async {
     try {
       final uri = Uri.parse('$_base/chart/0/artists?limit=$limit');
-      final resp = await http.get(uri).timeout(_timeout);
+      final resp = await _get(uri);
       if (resp.statusCode != 200) return const [];
       final body = jsonDecode(resp.body) as Map<String, dynamic>;
       final artists = body['data'] as List? ?? [];
@@ -587,7 +604,7 @@ class DeezerApiService {
   Future<List<MuzoItem>> chartAlbums({int limit = 12}) async {
     try {
       final uri = Uri.parse('$_base/chart/0/albums?limit=$limit');
-      final resp = await http.get(uri).timeout(_timeout);
+      final resp = await _get(uri);
       if (resp.statusCode != 200) return const [];
       final body = jsonDecode(resp.body) as Map<String, dynamic>;
       final albums = body['data'] as List? ?? [];
@@ -617,14 +634,10 @@ class DeezerApiService {
     String? fallbackThumb,
   }) async {
     try {
-      final resp = await http
-          .get(Uri.parse('$_base/album/$deezerId'))
-          .timeout(_timeout);
+      final resp = await _get(Uri.parse('$_base/album/$deezerId'));
       if (resp.statusCode != 200) return null;
       final album = jsonDecode(resp.body) as Map<String, dynamic>;
-      final trResp = await http
-          .get(Uri.parse('$_base/album/$deezerId/tracks?limit=100'))
-          .timeout(_timeout);
+      final trResp = await _get(Uri.parse('$_base/album/$deezerId/tracks?limit=100'));
       final embedded = album['tracks'] is Map
           ? ((album['tracks'] as Map<String, dynamic>)['data'] as List?) ?? []
           : const <dynamic>[];
@@ -697,7 +710,7 @@ class DeezerApiService {
     try {
       final uri = Uri.parse(
           '$_base/search/playlist?q=${Uri.encodeComponent(q)}&limit=$limit');
-      final resp = await http.get(uri).timeout(_timeout);
+      final resp = await _get(uri);
       if (resp.statusCode != 200) return const [];
       final rows =
           ((jsonDecode(resp.body) as Map<String, dynamic>)['data'] as List?) ??
@@ -749,9 +762,7 @@ class DeezerApiService {
     String? fallbackThumb,
   }) async {
     try {
-      final resp = await http
-          .get(Uri.parse('$_base/playlist/$deezerId'))
-          .timeout(_timeout);
+      final resp = await _get(Uri.parse('$_base/playlist/$deezerId'));
       if (resp.statusCode != 200) return null;
       final pl = jsonDecode(resp.body) as Map<String, dynamic>;
 
@@ -785,9 +796,7 @@ class DeezerApiService {
       if (tracks.isEmpty && pl['tracklist'] is Map) {
         final href = (pl['tracklist'] as Map)['href']?.toString() ?? '';
         if (href.isNotEmpty) {
-          final trResp = await http
-              .get(Uri.parse('$href${href.contains('?') ? '&' : '?'}limit=100'))
-              .timeout(_timeout);
+          final trResp = await _get(Uri.parse('$href${href.contains('?') ? '&' : '?'}limit=100'));
           if (trResp.statusCode == 200) {
             final rows =
                 ((jsonDecode(trResp.body) as Map<String, dynamic>)['data']
@@ -931,7 +940,7 @@ class DeezerApiService {
     final out = <Map<String, String>>[];
     try {
       final resp =
-          await http.get(Uri.parse('$_base/radio?limit=200')).timeout(_timeout);
+          await _get(Uri.parse('$_base/radio?limit=200'));
       if (resp.statusCode == 200) {
         final rows =
             ((jsonDecode(resp.body) as Map<String, dynamic>)['data'] as List?) ??
@@ -980,9 +989,7 @@ class DeezerApiService {
   Future<List<MuzoItem>> _tracksOf(String path, {int limit = 30}) async {
     try {
       final sep = path.contains('?') ? '&' : '?';
-      final resp = await http
-          .get(Uri.parse('$_base$path$sep' 'limit=$limit'))
-          .timeout(_timeout);
+      final resp = await _get(Uri.parse('$_base$path$sep' 'limit=$limit'));
       if (resp.statusCode != 200) return const [];
       final rows =
           ((jsonDecode(resp.body) as Map<String, dynamic>)['data'] as List?) ??
@@ -1035,7 +1042,7 @@ class DeezerApiService {
   /// Les radios qui citent À LA FOIS le pays de la ligne et un mot de sa scène.
   Future<List<MuzoItem>> _sceneRadios(
       List<String> countries, List<String> tokens, int limit) async {
-    final rows = await _within(_radios(), const Duration(seconds: 6)) ??
+    final rows = await _within(_radios(), const Duration(seconds: 10)) ??
         const <Map<String, String>>[];
     final titles = <String>[];
     final calls = <Future<List<MuzoItem>>>[];
@@ -1047,7 +1054,7 @@ class DeezerApiService {
       if (calls.length == 3) break;
     }
     if (calls.isEmpty) return const [];
-    final lists = await _within(Future.wait(calls), const Duration(seconds: 6)) ??
+    final lists = await _within(Future.wait(calls), const Duration(seconds: 10)) ??
         const <List<MuzoItem>>[];
     final merged = <MuzoItem>[];
     for (var i = 0; i < lists.length; i++) {
@@ -1063,7 +1070,7 @@ class DeezerApiService {
   /// pas) : la sélection Deezer trouvée avec le nom de la scène elle-même.
   Future<List<MuzoItem>> _scenePlaylist(String sceneName, int limit) async {
     final found = await _within(searchPlaylists(sceneName, limit: 8),
-            const Duration(seconds: 5)) ??
+            const Duration(seconds: 8)) ??
         const <MuzoItem>[];
     // Ce sont les MOTS DE LA SCÈNE demandée qui arbitrent (« afrobeats » doit
     // gagner sur « Best Of 2020 »), pas les étiquettes du magasin : « afro » ne
@@ -1081,7 +1088,7 @@ class DeezerApiService {
     final pl = found[picked];
     final details = await _within(
         playlistDetails(pl.sourceId ?? '', fallbackTitle: pl.title),
-        const Duration(seconds: 5));
+        const Duration(seconds: 8));
     final tracks = (details?.tracks ?? const <MuzoItem>[])
         .where((t) => t.title.isNotEmpty)
         .toList();
@@ -1144,7 +1151,7 @@ class DeezerApiService {
     try {
       final searchUri = Uri.parse(
           '$_base/search/artist?q=${Uri.encodeComponent(q)}&limit=1');
-      final searchResp = await http.get(searchUri).timeout(_timeout);
+      final searchResp = await _get(searchUri);
       if (searchResp.statusCode != 200) return const [];
       final searchData = jsonDecode(searchResp.body) as Map<String, dynamic>;
       final artists = searchData['data'] as List? ?? [];
@@ -1156,7 +1163,7 @@ class DeezerApiService {
 
       final uri = Uri.parse(
           '$_base/artist/$id/albums?order=release_date%20DESC&limit=$limit');
-      final resp = await http.get(uri).timeout(_timeout);
+      final resp = await _get(uri);
       if (resp.statusCode != 200) return const [];
       final body = jsonDecode(resp.body) as Map<String, dynamic>;
       final albums = body['data'] as List? ?? [];
@@ -1194,7 +1201,7 @@ class DeezerApiService {
     try {
       final searchUri = Uri.parse(
           '$_base/search/artist?q=${Uri.encodeComponent(q)}&limit=1');
-      final searchResp = await http.get(searchUri).timeout(_timeout);
+      final searchResp = await _get(searchUri);
       if (searchResp.statusCode != 200) return const [];
       final artists =
           (jsonDecode(searchResp.body) as Map)['data'] as List? ?? [];
@@ -1207,7 +1214,7 @@ class DeezerApiService {
       final releasesUri = Uri.parse(
           '$_base/artist/$artistId/albums'
           '?filter=albums%2Csingles&order=release_date%20DESC&limit=50');
-      final releasesResp = await http.get(releasesUri).timeout(_timeout);
+      final releasesResp = await _get(releasesUri);
       if (releasesResp.statusCode != 200) return const [];
       final releases =
           ((jsonDecode(releasesResp.body) as Map)['data'] as List? ?? [])
@@ -1225,9 +1232,7 @@ class DeezerApiService {
           final relId = rel['id']?.toString() ?? '';
           if (relId.isEmpty) return const <MuzoItem>[];
           try {
-            final r = await http
-                .get(Uri.parse('$_base/album/$relId/tracks?limit=40'))
-                .timeout(_timeout);
+            final r = await _get(Uri.parse('$_base/album/$relId/tracks?limit=40'));
             if (r.statusCode != 200) return const <MuzoItem>[];
             final rows =
                 (jsonDecode(r.body) as Map)['data'] as List? ?? [];
@@ -1277,9 +1282,7 @@ class DeezerApiService {
         final id = a.sourceId ?? '';
         if (id.isEmpty) return a;
         try {
-          final resp = await http
-              .get(Uri.parse('$_base/album/$id'))
-              .timeout(_timeout);
+          final resp = await _get(Uri.parse('$_base/album/$id'));
           if (resp.statusCode != 200) return a;
           final body = jsonDecode(resp.body) as Map<String, dynamic>;
           final rel = body['release_date']?.toString();

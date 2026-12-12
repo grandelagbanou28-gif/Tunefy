@@ -152,8 +152,6 @@ class RssPlaylist {
 class TrendingService {
   TrendingService._();
 
-  static const _timeout = Duration(seconds: 10);
-
   static const Map<String, String> _headers = {
     'User-Agent':
         'Mozilla/5.0 (Linux; Android 10; SM-G973F) AppleWebKit/537.36 '
@@ -163,20 +161,25 @@ class TrendingService {
 
   // ─── Fetch ────────────────────────────────────────────────────────────────
 
-  /// Un appel au flux Apple, retenté une fois.
+  /// Un appel au flux Apple, retenté trois fois.
   ///
   /// Le magasin répond quelquefois 200 pour un pays et expire pour le suivant.
   /// Sans second essai le pays disparaît de la ligne, et c'est précisément ce
   /// qui laissait « hip-hop » avec un seul artiste quand `us` ne répondait
-  /// pas : la ligne ne était pas vide, elle était amputée.
+  /// pas : la ligne ne était pas vide, elle était amputée. Le réseau public
+  /// du téléphone rate ensuite un appel sur trois de plus (mesuré 2026-12-12 :
+  /// Apple RSS 10 s puis OK au second essai), d'où le troisième.
   static Future<String?> _fetchChart(String url) async {
-    for (var attempt = 0; attempt < 2; attempt++) {
+    for (var attempt = 0; attempt < 3; attempt++) {
       try {
         final resp = await http
             .get(Uri.parse(url), headers: _headers)
-            .timeout(attempt == 0 ? _timeout : const Duration(seconds: 6));
+            .timeout(const Duration(seconds: 10));
         if (resp.statusCode == 200) return resp.body;
       } catch (_) {}
+      if (attempt < 2) {
+        await Future<void>.delayed(Duration(milliseconds: 400 * (attempt + 1)));
+      }
     }
     return null;
   }
@@ -204,11 +207,10 @@ class TrendingService {
     } catch (_) {}
 
     try {
-      final uri =
-          Uri.parse('https://itunes.apple.com/$cc/rss/topsongs/limit=50/json');
-      final resp = await http.get(uri, headers: _headers).timeout(_timeout);
-      if (resp.statusCode != 200) return const [];
-      final body = jsonDecode(resp.body) as Map<String, dynamic>;
+      final raw = await _fetchChart(
+          'https://itunes.apple.com/$cc/rss/topsongs/limit=50/json');
+      if (raw == null) return const [];
+      final body = jsonDecode(raw) as Map<String, dynamic>;
       final feed = (body['feed'] as Map?) ?? const {};
       final entries = (feed['entry'] as List?) ?? const [];
       final songs = <TrendSong>[];
@@ -549,11 +551,10 @@ class TrendingService {
     } catch (_) {}
 
     try {
-      final uri =
-          Uri.parse('https://itunes.apple.com/$cc/rss/topalbums/limit=25/json');
-      final resp = await http.get(uri, headers: _headers).timeout(_timeout);
-      if (resp.statusCode != 200) return const [];
-      final body = jsonDecode(resp.body) as Map<String, dynamic>;
+      final raw = await _fetchChart(
+          'https://itunes.apple.com/$cc/rss/topalbums/limit=25/json');
+      if (raw == null) return const [];
+      final body = jsonDecode(raw) as Map<String, dynamic>;
       final feed = (body['feed'] as Map?) ?? const {};
       final entries = (feed['entry'] as List?) ?? const [];
       final albums = <RssAlbum>[];
@@ -696,11 +697,10 @@ class TrendingService {
     } catch (_) {}
 
     try {
-      final uri = Uri.parse(
+      final raw = await _fetchChart(
           'https://itunes.apple.com/$cc/rss/topplaylists/limit=25/json');
-      final resp = await http.get(uri, headers: _headers).timeout(_timeout);
-      if (resp.statusCode != 200) return const [];
-      final body = jsonDecode(resp.body) as Map<String, dynamic>;
+      if (raw == null) return const [];
+      final body = jsonDecode(raw) as Map<String, dynamic>;
       final feed = (body['feed'] as Map?) ?? const {};
       final entries = (feed['entry'] as List?) ?? const [];
       final playlists = <RssPlaylist>[];

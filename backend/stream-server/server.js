@@ -35,7 +35,7 @@ const PORT = parseInt(process.env.PORT || '9877', 10);
 const YTDLP_CMD = process.env.YTDLP_CMD || 'yt-dlp';
 const CACHE_TTL_SECONDS = parseInt(process.env.CACHE_TTL_SECONDS || String(5 * 3600), 10);
 const VERIFY_TIMEOUT_MS = 8 * 1000;
-const CLIENT_TIMEOUT_SECONDS = 45;
+const CLIENT_TIMEOUT_SECONDS = 30;
 const GLOBAL_BUDGET_SECONDS = 90;
 
 const MOBILE_UA =
@@ -44,7 +44,16 @@ const MOBILE_UA =
 
 // Cascade de clients YouTube : sur IP de datacenter YouTube bloque certains
 // clients (bot-check) ; on essaie tout et on garde la premiere URL verifiee.
+// `web` en PREMIER : c'est le client par defaut de yt-dlp, celui qui reussit
+// depuis une IP residentielle (mesure 2026-12-12 : 19 s). Les clients
+// android/tv, tries avant lui, touchaient chacun leur timeout de 45 s et
+// epuisait le budget global de 90 s SANS jamais laisser la chance au
+// defaut — d'ou `=> NULL (… exit timeout | global budget exhausted)`.
 const CLIENT_SETS = [
+  '', // défaut yt-dlp, sans --extractor-args : le seul qui a réussi depuis
+      // cette IP résidentielle (19 s mesurés le 2026-12-12 ; les clients
+      // android/tv y expirent et le format ba/b y est refusé).
+  'youtube:player_client=web',
   'youtube:player_client=android,tv',
   'youtube:player_client=tv',
   'youtube:player_client=ios',
@@ -68,7 +77,7 @@ const PENDING = new Map(); // cacheKey -> Promise → evite les extractions jume
 // Limite de concurrence yt-dlp : une page artiste peut demander ~26
 // videoIds d'un coup ; sans cap, autant de process yt-dlp saturent le CPU
 // et chaque extraction dépasse le timeout client (10-30s).
-const MAX_CONCURRENT_YTDLP = 4;
+const MAX_CONCURRENT_YTDLP = 6;
 let activeYtDlp = 0;
 const ytdlpQueue = [];
 
@@ -150,6 +159,18 @@ const VIDEO_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 function isValidVideoId(id) {
   return typeof id === 'string' && VIDEO_ID_RE.test(id);
+}
+
+// Un VRAI id YouTube fait exactement 11 caractères. Les graines de catalogue
+// (dz_4304492862, it_123…) passent dans VIDEO_ID_RE mais n'existent pas sur
+// YouTube : yt-dlp dessus ne peut que sortir "video unavailable". L'app leur
+// envoie pourtant title+artist pour que le relais fasse une recherche
+// ytsearch1 — c'est le contrat documenté côté client (`_tryLocalServer`).
+// Sans ce détecteur, chaque graine payait une extraction morte avant de
+// retomber sur la cascade nuage (souvent morte) : « tous les sons doivent
+// marcher » commence donc ici.
+function isRealYouTubeId(id) {
+  return typeof id === 'string' && /^[A-Za-z0-9_-]{11}$/.test(id);
 }
 
 // ─── Garde SSRF sur les URL amont ------------------------------------------
@@ -265,10 +286,11 @@ function extractForClient(videoId, clientSet, kind = 'audio') {
       '--no-playlist',
       '-f', FORMATS[kind] || FORMATS.audio,
       '--get-url',
-      '--extractor-args', clientSet,
       '--socket-timeout', '20',
-      '--', videoId,
     ];
+    // clientSet vide = défaut yt-dlp (aucun --extractor-args).
+    if (clientSet) cmd.push('--extractor-args', clientSet);
+    cmd.push('--', videoId);
     execFile(
       YTDLP_CMD,
       cmd,
@@ -298,11 +320,11 @@ async function resolveWithYtDlp(videoId, kind = 'audio') {
       }
       const { url, error } = await extractForClient(videoId, clientSet, kind);
       if (!url) {
-        errors.push(`${clientSet}: ${error}`);
+        errors.push(`${clientSet || 'default'}: ${error}`);
         continue;
       }
-      if (await verifyUrl(url)) return { url, source: clientSet };
-      errors.push(`${clientSet}: unverified URL`);
+      if (await verifyUrl(url)) return { url, source: clientSet || 'default' };
+      errors.push(`${clientSet || 'default'}: unverified URL`);
     }
     return { url: null, source: null, error: errors.join(' | ').slice(0, 600) };
   } finally {
@@ -310,7 +332,26 @@ async function resolveWithYtDlp(videoId, kind = 'audio') {
   }
 }
 
-async function resolve(videoId, kind = 'audio') {
+// Recherche par titre+artiste : c'est la voie des graines de catalogue, et le
+// repli d'un vrai id dont l'upload a disparu. Même cascade de clients, même
+// vérification d'URL, même budget — seul la cible de yt-dlp change
+// (`ytsearch1:` renvoie le meilleur hit de la recherche).
+async function resolveByTitleNow(title, artist, kind = 'audio') {
+  const q = artist ? `${title} ${artist}` : title;
+  const r = await resolveWithYtDlp(`ytsearch1:${q}`, kind);
+  if (r.url) {
+    return { url: r.url, cached: false, source: `ytsearch1 (${r.source || 'default'})` };
+  }
+  return { url: null, source: null, error: r.error || 'title search found nothing' };
+}
+
+async function resolve(videoId, kind = 'audio', opts = {}) {
+  const title = String(opts.title || '').trim();
+  const artist = String(opts.artist || '').trim();
+  // Graine de catalogue (dz_/it_/sp_…) : l'id n'est pas un id YouTube, on va
+  // directement chercher le morceau par titre+artiste au lieu de brûler une
+  // extraction condamnée dessus.
+  const seedLike = !!title && !isRealYouTubeId(videoId);
   const cacheKey = cacheKeyOf(videoId, kind);
   // Cache memoire
   const mem = cacheGet(cacheKey);
@@ -319,6 +360,18 @@ async function resolve(videoId, kind = 'audio') {
   // Single-flight : une seule extraction concurrente par videoId + type.
   if (PENDING.has(cacheKey)) return PENDING.get(cacheKey);
   const p = (async () => {
+    if (seedLike) {
+      const t = await resolveByTitleNow(title, artist, kind);
+      if (t.url) {
+        cachePut(cacheKey, t.url);
+        return t;
+      }
+      return {
+        url: null,
+        source: null,
+        error: `title search for seed: ${t.error || 'no result'}`,
+      };
+    }
     // Le cache partage Supabase ne sert que l'audio : une ligne vidéo liée à
     // l'IP de celui qui l'a écrite flue (403) et polluerait la lecture audio.
     const supa = kind === 'audio' ? await supabaseRead(videoId) : null;
@@ -336,6 +389,21 @@ async function resolve(videoId, kind = 'audio') {
     if (r.url) {
       cachePut(cacheKey, r.url);
       if (kind === 'audio') supabaseWrite(videoId, r.url);
+      return { url: r.url, cached: false, source: r.source || null, error: r.error || null };
+    }
+    // L'id ne donne rien (upload retiré, geo…) mais l'app nous a confié un
+    // titre : le morceau vit peut-être sous une autre vidéo — on le cherche.
+    if (title) {
+      const t = await resolveByTitleNow(title, artist, kind);
+      if (t.url) {
+        cachePut(cacheKey, t.url);
+        return t;
+      }
+      return {
+        url: null,
+        source: null,
+        error: `${r.error || 'id failed'} | title fallback: ${t.error || 'no result'}`,
+      };
     }
     return { url: r.url || null, cached: false, source: r.source || null, error: r.error || null };
   })();
@@ -385,7 +453,10 @@ app.get('/api/stream', async (req, res) => {
     return;
   }
   try {
-    const result = await resolve(videoId, kindOf(req));
+    const result = await resolve(videoId, kindOf(req), {
+      title: req.query.title,
+      artist: req.query.artist,
+    });
     if (!result.url) {
       console.log(`[${new Date().toISOString()}] /api/stream videoId=${videoId} => NULL (${result.error || 'no stream'}) [${Date.now() - started}ms]`);
       res.status(502).json({ error: result.error || 'no stream found' });
@@ -420,7 +491,10 @@ app.get('/stream', async (req, res) => {
     return;
   }
   try {
-    const result = await resolve(videoId, kindOf(req));
+    const result = await resolve(videoId, kindOf(req), {
+      title: req.query.title,
+      artist: req.query.artist,
+    });
     if (!result.url) {
       console.log(`[${new Date().toISOString()}] /stream videoId=${videoId} => NULL (${result.error || 'no stream'}) [${Date.now() - started}ms]`);
       res.status(502).json({ error: result.error || 'no stream found' });
@@ -467,7 +541,10 @@ app.get('/api/proxy', async (req, res) => {
       res.status(400).json({ error: 'missing videoId' });
       return;
     }
-    const result = await resolve(videoId, kindOf(req));
+    const result = await resolve(videoId, kindOf(req), {
+      title: req.query.title,
+      artist: req.query.artist,
+    });
     if (!result.url) {
       console.log(`[${new Date().toISOString()}] /api/proxy videoId=${videoId} => NULL`);
       res.status(502).json({ error: result.error || 'no stream found' });

@@ -1467,6 +1467,25 @@ static Future<String?> ensurePlayableUrl(
     return c == w || c.contains(w) || w.contains(c);
   }
 
+  /// Le titre seul ne prouve rien : « Petit Diamant » existe chez des
+  /// artistes CC sans rapport avec Franglish, et c'était EXACTEMENT le faux
+  /// son constaté (un morceau étranger servi sous le nom du titre demandé).
+  /// Un secours CC n'est donc accepté que si son ARTISTE correspond aussi —
+  /// ou si l'une des deux couches ignore l'artiste, auquel cas le titre fait
+  /// foi (chaînes sans artiste renseigné).
+  static bool _sameArtist(String wanted, String candidate) {
+    String norm(String s) => s
+        .toLowerCase()
+        .replaceAll(RegExp(r'\([^)]*\)|\[[^\]]*\]'), ' ')
+        .replaceAll(RegExp(r'[^a-z0-9\u00c0-\u017f]+'), ' ')
+        .trim();
+    final w = norm(wanted);
+    final c = norm(candidate);
+    if (w.isEmpty || c.isEmpty) return true;
+    if (w.length < 3 || c.length < 3) return c == w;
+    return c == w || c.contains(w) || w.contains(c);
+  }
+
   /// Le HEAD n'est pas une preuve : le CDN d'extraits Deezer et le validator
   /// Audius répondent 405 ou se taisent sur cette requête alors que le mp3
   /// coule parfaitement en GET. Mesuré le 2026-10-17 sur l'appareil —
@@ -1586,6 +1605,11 @@ static Future<String?> ensurePlayableUrl(
       final tracks = await jamendo.searchTracks(query, limit: 3);
       for (final t in tracks) {
         if (!_sameTitle(title, t.name)) continue;
+        if (!_sameArtist(artist, t.artistName)) {
+          debugPrint('StreamExtraction: [Jamendo] "${t.name}" de '
+              '« ${t.artistName} » rejeté (artiste different)');
+          continue;
+        }
         final url = await _validatedFallback(t.audioUrl, 'Jamendo');
         if (url != null) {
           debugPrint('StreamExtraction: [Jamendo] "${t.name}" — direct CDN');
@@ -1615,6 +1639,11 @@ static Future<String?> ensurePlayableUrl(
         final tracks = await audius.searchTracks(q, limit: 5);
         for (final t in tracks) {
           if (t.streamUrl.isEmpty || !_sameTitle(title, t.title)) continue;
+          if (!_sameArtist(artist, t.artistName)) {
+            debugPrint('StreamExtraction: [Audius] "${t.title}" de '
+                '« ${t.artistName} » rejeté (artiste different)');
+            continue;
+          }
           final url = await _validatedFallback(t.streamUrl, 'Audius');
           if (url != null) {
             debugPrint('StreamExtraction: [Audius] "${t.title}" — signed stream');

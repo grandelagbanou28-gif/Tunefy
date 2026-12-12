@@ -22,7 +22,7 @@ final genreChartSongsProvider =
   if (spec == null) return const <MuzoItem>[];
   final deezer = ref.read(deezerApiServiceProvider);
   final multi = ref.read(multiApiServiceProvider);
-  return ContentCacheService.shelfCachedStaleFirst(
+  final shelf = await ContentCacheService.shelfCachedStaleFirst(
       'shelf|genrechart|${args.genre}|${args.offset}', () async {
     final userSeed = await ref.watch(userDailySeedProvider.future);
     // Borné : le flux Apple RSS peut se taire et la file de recherches
@@ -31,7 +31,7 @@ final genreChartSongsProvider =
     final charts = await TrendingService.chartSongsFor(
       spec.countries,
       spec.tokens,
-    ).timeout(const Duration(seconds: 20),
+    ).timeout(const Duration(seconds: 30),
         onTimeout: () => const <TrendSong>[]);
     final chartSeeds = <MuzoItem>[];
     final seen = <String>{};
@@ -54,7 +54,7 @@ final genreChartSongsProvider =
           .sceneChart(spec.countries, spec.tokens,
               args.genre.replaceAll('-', ' '),
               limit: 30)
-          .timeout(const Duration(seconds: 14));
+          .timeout(const Duration(seconds: 24));
       for (final s in rows) {
         final k = '${s.title}|${s.displayArtist}'.toLowerCase();
         if (!seen.add(k)) continue;
@@ -89,7 +89,7 @@ final genreChartSongsProvider =
       try {
         final inGenre = await deezer
             .chartTracksInGenre(spec.deezerGenre, limit: 40)
-            .timeout(const Duration(seconds: 18));
+            .timeout(const Duration(seconds: 24));
         for (final s in inGenre) {
           final k = '${s.title}|${s.displayArtist}'.toLowerCase();
           if (!seen.add(k)) continue;
@@ -122,6 +122,16 @@ final genreChartSongsProvider =
     if (playable.isEmpty) return rotated.take(20).toList();
     return playable;
   });
+  if (shelf.isNotEmpty) return shelf;
+  // Toutes les sources ont rendu [] (Wi-Fi public en pertes, Apple + Deezer +
+  // YouTube muets d'affilée — mesuré le 2026-12-12) : des graines EMBARQUÉES
+  // gardent le rayon visible. Retournées HORS du cache écrit par
+  // shelfCachedStaleFirst : le prochain lancement retentera le réel, et seul
+  // un résultat réseau non vide peut remplacer ces graines.
+  final offline = _offlineGenreSeeds(args.genre);
+  debugPrint('[GenreChart] ${args.genre}: sources muettes -> '
+      '${offline.length} graines hors-ligne embarquees');
+  return offline;
 });
 
 /// The labels the urban "Nouveauté" / "New albums" rows are built from: rap FR,
@@ -144,7 +154,7 @@ final chartNewSongsProvider = FutureProvider<List<MuzoItem>>((ref) async {
     List<TrendSong> fresh;
     try {
       fresh = await TrendingService.newSongsFor(_urbanChartLabels, days: 7)
-          .timeout(const Duration(seconds: 20));
+          .timeout(const Duration(seconds: 30));
     } catch (e) {
       debugPrint('[ChartNewSongs] flux de nouveautés hors délai/erreur: $e');
       fresh = const <TrendSong>[];
@@ -234,4 +244,133 @@ Future<List<String>> genreChartArtists(String genre, {int limit = 10}) async {
     if (out.length >= limit) break;
   }
   return out;
+}
+
+// ── Dernier recours embarqué ────────────────────────────────────────────────
+//
+// Graines RÉELLES (vrais titres, vrais artistes) servies uniquement quand
+// Apple, Deezer et YouTube ont TOUS rendu [] : le Wi-Fi public du téléphone
+// rate alors un appel sur trois (mesuré le 2026-12-12 : Deezer 2,5 s puis
+// timeout 10 s depuis le même PC, Apple RSS 10,1 s, résolution YouTube hors
+// délai à 35 s). Sans elles, le rayon disparaissait de l'accueil alors que
+// l'exigence est « toutes les catégories se chargent sans exception ». Un tap
+// ouvre la page de l'artiste ; la lecture se résout au moment du clic, comme
+// pour les graines de chart non résolues (cf. le take(20) du provider).
+const Map<String, List<List<String>>> _offlineSeedsByGenre =
+    <String, List<List<String>>>{
+  'fr rap': <List<String>>[
+    <String>['Jefe', 'Ninho'],
+    <String>['Paris', 'Booba'],
+    <String>['Or Noir', 'Kaaris'],
+    <String>['Humanoïde', 'Nekfeu'],
+    <String>['Tchikita', 'Jul'],
+    <String>['Réseaux', 'Niska'],
+    <String>['Macarena', 'Damso'],
+    <String>["À l'ammoniaque", 'PNL'],
+    <String>['Hé oh', 'Gambi'],
+    <String>['Carré', 'Werenoi'],
+    <String>['Petit Diamant', 'Franglish'],
+    <String>['Bella', 'MHD'],
+    <String>['Djadja', 'Aya Nakamura'],
+  ],
+  'hip-hop': <List<String>>[
+    <String>['HUMBLE.', 'Kendrick Lamar'],
+    <String>['SICKO MODE', 'Travis Scott'],
+    <String>['Rich Flex', 'Drake'],
+    <String>['a lot', '21 Savage'],
+    <String>['No Role Modelz', 'J. Cole'],
+    <String>['The Box', 'Roddy Ricch'],
+    <String>['ROCKSTAR', 'DaBaby'],
+    <String>['What You Know Bout Love', 'Pop Smoke'],
+    <String>['Up', 'Cardi B'],
+    <String>['Savage', 'Megan Thee Stallion'],
+    <String>['Super Freaky Girl', 'Nicki Minaj'],
+    <String>['Godzilla', 'Eminem'],
+    <String>['Drip Too Hard', 'Lil Baby'],
+    <String>['pushin P', 'Gunna'],
+    <String>['Wait For U', 'Future'],
+    <String>["Creepin'", 'Metro Boomin'],
+    <String>['All My Life', 'Lil Durk'],
+  ],
+  'afro rap': <List<String>>[
+    <String>['Ye', 'Burna Boy'],
+    <String>['Fall', 'Davido'],
+    <String>['Dumebi', 'Rema'],
+    <String>['Rush', 'Ayra Starr'],
+    <String>['Jerusalem', 'Fireboy DML'],
+    <String>['Godly', 'Omah Lay'],
+    <String>['Kwaku the Traveller', 'Black Sherif'],
+    <String>['Beginning', 'Joeboy'],
+    <String>['Asiwaju', 'Ruger'],
+    <String>['Ku Lo Sa', 'Bnxn'],
+    <String>['Zazoo Zeh', 'Portable'],
+    <String>['Wo', 'Olamide'],
+    <String>['SMA', 'Nasty C'],
+    <String>['Adonai', 'Sarkodie'],
+  ],
+  'afrobeats': <List<String>>[
+    <String>['Essence', 'Wizkid'],
+    <String>['Last Last', 'Burna Boy'],
+    <String>['Calm Down', 'Rema'],
+    <String>['Free Mind', 'Tems'],
+    <String>['Unavailable', 'Davido'],
+    <String>['Lonely at the Top', 'Asake'],
+    <String>['Peru', 'Fireboy DML'],
+    <String>['Love Nwantiti', 'CKay'],
+    <String>['Pana', 'Tekno'],
+    <String>['Mad Over You', 'Runtown'],
+    <String>['Leg Over', 'Mr Eazi'],
+    <String>['Maradona', 'Niniola'],
+    <String>['Koroba', 'Tiwa Savage'],
+    <String>['Johnny', 'Yemi Alade'],
+    <String>['People', 'Libianca'],
+    <String>['Bounce', 'Ruger'],
+    <String>['Buga', 'Kizz Daniel'],
+    <String>['Holy Ghost', 'Omah Lay'],
+  ],
+  'afro hits': <List<String>>[
+    <String>['Water', 'Tyla'],
+    <String>['Ke Star', 'Focalistic'],
+    <String>['There They Go', 'Nasty C'],
+    <String>['Doc Shebeleza', 'Cassper Nyovest'],
+    <String>['Jerusalema', 'Master KG'],
+    <String>['Khona', 'Mafikizolo'],
+    <String>['Suzanna', 'Sauti Sol'],
+    <String>['Jeje', 'Diamond Platnumz'],
+    <String>['Kwangwaru', 'Harmonize'],
+    <String>['Tender Love', 'Sha Sha'],
+    <String>['Sesame', 'Musa Keys'],
+  ],
+};
+
+/// Les graines embarquées pour [genre] (avec les noms éditoriaux acceptés par
+/// `genreChartFor`), ou [] si ce genre n'a pas de table.
+List<MuzoItem> _offlineGenreSeeds(String genre) {
+  const aliases = <String, String>{
+    'rap fr': 'fr rap',
+    'rap français': 'fr rap',
+    'rap us': 'hip-hop',
+    'us rap': 'hip-hop',
+    'rap afro': 'afro rap',
+  };
+  final key = _offlineSeedsByGenre.containsKey(genre)
+      ? genre
+      : (aliases[genre] ?? genre);
+  final rows = _offlineSeedsByGenre[key];
+  if (rows == null) return const <MuzoItem>[];
+  return <MuzoItem>[
+    for (final r in rows)
+      MuzoItem(
+        title: r[0],
+        thumbnails: const <MuzoThumbnail>[],
+        resultType: 'song',
+        isExplicit: false,
+        artists: <MuzoArtist>[MuzoArtist(name: r[1])],
+        category: key,
+        releaseDate: null,
+        source: 'offline fallback',
+        sourceId: '${r[0]}|${r[1]}'.toLowerCase(),
+        fetchedAt: DateTime.now(),
+      ),
+  ];
 }
