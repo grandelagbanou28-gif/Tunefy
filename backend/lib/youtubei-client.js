@@ -264,8 +264,15 @@ class YouTubeIClient {
 
         // Extract video ID from nested structure
         let videoId = '';
-        // Try to find video ID in the Add to Queue button payload
-        if (item.content_image?.overlays) {
+
+        // Chemin moderne (LockupView 2026) : l'id est directement sur le
+        // noeud. YouTube a retire les boutons "Add to Queue" des overlays.
+        if (item.content_id && item.content_type === 'VIDEO') {
+            videoId = item.content_id;
+        }
+
+        // Ancien chemin : video id cache dans le payload du bouton Add to Queue
+        if (!videoId && item.content_image?.overlays) {
             for (const overlay of item.content_image.overlays) {
                 if (overlay.type === 'ThumbnailHoverOverlayToggleActionsView' && overlay.buttons) {
                     for (const button of overlay.buttons) {
@@ -306,7 +313,10 @@ class YouTubeIClient {
             for (const overlay of item.content_image.overlays) {
                 if (overlay.type === 'ThumbnailOverlayBadgeView' && overlay.badges) {
                     for (const badge of overlay.badges) {
-                        if (badge.type === 'ThumbnailBadgeView' && badge.text) {
+                        // Seuls les vrais formats de duree (mm:ss / h:mm:ss) :
+                        // les badges "New" / "LIVE" ne sont pas des durees.
+                        if (badge.type === 'ThumbnailBadgeView' && badge.text &&
+                            /^\d+(:\d+)+$/.test(badge.text.trim())) {
                             duration = badge.text;
                             duration_seconds = this._parseDuration(duration);
                             break;
@@ -317,8 +327,39 @@ class YouTubeIClient {
             }
         }
 
+        // Fallback duree : parfois present comme texte dans les metadata rows
+        // (ContentMetadataView) quand il n'y a pas de badge vignette.
+        if (!duration) {
+            const rows = item.metadata?.metadata?.metadata_rows || [];
+            for (const row of rows) {
+                for (const part of (row?.metadata_parts || [])) {
+                    const t = part?.text?.text;
+                    if (t && /^\d+(:\d+)+$/.test(t.trim())) {
+                        duration = t.trim();
+                        duration_seconds = this._parseDuration(duration);
+                        break;
+                    }
+                }
+                if (duration) break;
+            }
+        }
+
         // Extract author from metadata subtitle
-        const author = item.metadata?.subtitle?.text || item.metadata?.subtitle?.runs?.map(r => r.text).join(' ') || '';
+        let author = item.metadata?.subtitle?.text || item.metadata?.subtitle?.runs?.map(r => r.text).join(' ') || '';
+
+        // Chemin moderne : l'auteur est dans ContentMetadataView.metadata_rows
+        // (premiere ligne = chaine/artist, puis vues/age).
+        if (!author) {
+            const rows = item.metadata?.metadata?.metadata_rows || [];
+            for (const row of rows) {
+                const parts = row?.metadata_parts || [];
+                const withText = parts.find(p => p && p.text && p.text.text);
+                if (withText) {
+                    author = withText.text.text;
+                    break;
+                }
+            }
+        }
 
         // Check if it's a short
         const isShort = (duration_seconds > 0 && duration_seconds <= 60) || false;
