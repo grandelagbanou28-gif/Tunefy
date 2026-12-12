@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:muzo/services/storage_service.dart';
 import 'package:muzo/screens/wrapped_screen.dart';
 import 'package:muzo/utils/app_colors.dart';
+import 'package:muzo/utils/avatar_presets.dart';
 import 'package:muzo/l10n/app_localizations.dart';
 import 'package:muzo/widgets/glass_snackbar.dart';
 
@@ -37,22 +39,26 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
   String _username = 'User';
   File? _profileFile;
+  String? _avatarPreset;
 
   // Load stored data
   Future<void> _loadProfileData() async {
     final storage = ref.read(storageServiceProvider);
     final storedName = storage.username;
     final imagePath = storage.profilePhotoPath;
+    final preset = storage.profileAvatarPreset;
 
     _username = storedName ?? 'User';
+    _avatarPreset = preset;
     if (imagePath != null && File(imagePath).existsSync()) {
       _profileFile = File(imagePath);
+    } else {
+      _profileFile = null;
     }
 
     if (mounted) setState(() {});
   }
 
-  // Pick image and persist it in documents directory
   Future<void> _pickAndStoreImage() async {
     try {
       final picker = ImagePicker();
@@ -61,23 +67,19 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         imageQuality: 85,
         maxWidth: 1024,
       );
-      if (picked == null) return; // user cancelled — not an error
+      if (picked == null) return;
       if (!mounted) return;
-
-      if (kIsWeb) {
-        debugPrint('Profile photo upload not available on web');
-        return;
-      }
+      if (kIsWeb) return;
 
       final dir = await getApplicationDocumentsDirectory();
       final newPath =
           '${dir.path}/profile_${DateTime.now().millisecondsSinceEpoch}.png';
       final newImage = await File(picked.path).copy(newPath);
 
-      // Remove the previous photo so documents don't fill up.
       final storage = ref.read(storageServiceProvider);
       final oldPath = storage.profilePhotoPath;
       await storage.setProfilePhotoPath(newImage.path);
+      await storage.setProfileAvatarPreset(null);
       if (oldPath != null && File(oldPath).existsSync()) {
         try {
           File(oldPath).deleteSync();
@@ -87,6 +89,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       if (!mounted) return;
       setState(() {
         _profileFile = newImage;
+        _avatarPreset = null;
       });
     } catch (e) {
       debugPrint('Photo pick failed: $e');
@@ -94,6 +97,110 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       final l10n = AppLocalizations.of(context);
       showGlassSnackBar(context, l10n.cannotLoadPhoto, error: true);
     }
+  }
+
+  Future<void> _chooseAvatar() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF1A1A1A),
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Choisir une photo de profil',
+                    style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    TextButton.icon(
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        await _pickAndStoreImage();
+                      },
+                      icon: const Icon(Icons.photo_library_outlined, color: hivefyGreen),
+                      label: const Text('Galerie', style: TextStyle(color: Colors.white)),
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton.icon(
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        final storage = ref.read(storageServiceProvider);
+                        await storage.setProfileAvatarPreset(null);
+                        await storage.setProfilePhotoPath(null);
+                        if (!mounted) return;
+                        setState(() {
+                          _avatarPreset = null;
+                          _profileFile = null;
+                        });
+                      },
+                      icon: const Icon(Icons.delete_outline, color: Colors.white70),
+                      label: const Text('Retirer', style: TextStyle(color: Colors.white70)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: 360,
+                  child: GridView.builder(
+                    itemCount: kAvatarPresets.length,
+                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 4,
+                      mainAxisSpacing: 10,
+                      crossAxisSpacing: 10,
+                    ),
+                    itemBuilder: (c, i) {
+                      final url = kAvatarPresets[i];
+                      final selected = _avatarPreset == url;
+                      return GestureDetector(
+                        onTap: () async {
+                          Navigator.pop(ctx);
+                          final storage = ref.read(storageServiceProvider);
+                          await storage.setProfileAvatarPreset(url);
+                          await storage.setProfilePhotoPath(null);
+                          if (!mounted) return;
+                          setState(() {
+                            _avatarPreset = url;
+                            _profileFile = null;
+                          });
+                        },
+                        child: Container(
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: selected ? hivefyGreen : Colors.transparent,
+                              width: 2.5,
+                            ),
+                          ),
+                          child: ClipOval(
+                            child: CachedNetworkImage(
+                              imageUrl: url,
+                              fit: BoxFit.cover,
+                              placeholder: (_, __) => Container(color: const Color(0xFF2A2A2A)),
+                              errorWidget: (_, __, ___) => Container(
+                                color: const Color(0xFF2A2A2A),
+                                child: const Icon(Icons.person, color: Colors.white54),
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   @override
@@ -191,17 +298,18 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     children: [
                       CircleAvatar(
                         radius: 35,
-                        backgroundImage:
-                            _profileFile != null
-                                ? FileImage(_profileFile!)
-                                : const AssetImage('assets/covers/app_icon.png')
-                                    as ImageProvider,
+                        backgroundColor: const Color(0xFF2A2A2A),
+                        backgroundImage: _profileFile != null
+                            ? FileImage(_profileFile!) as ImageProvider
+                            : (_avatarPreset != null
+                                ? CachedNetworkImageProvider(_avatarPreset!)
+                                : const AssetImage('assets/covers/app_icon.png')),
                       ),
                       Positioned(
                         bottom: -3,
                         right: -3,
                         child: GestureDetector(
-                          onTap: _pickAndStoreImage,
+                          onTap: _chooseAvatar,
                           child: Container(
                             decoration: BoxDecoration(
                               color: Colors.black54,

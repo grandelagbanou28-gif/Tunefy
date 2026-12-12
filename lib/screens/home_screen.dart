@@ -4,13 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'dart:io';
 import 'package:muzo/providers/navigation_provider.dart';
 import 'package:muzo/providers/content_identity.dart';
 import 'package:muzo/screens/spotify_library_screen.dart';
 import 'package:muzo/screens/artist_page_screen.dart';
 import 'package:muzo/screens/album_screen.dart';
 import 'package:muzo/widgets/artist_avatar.dart';
+import 'package:muzo/widgets/user_avatar.dart';
 import 'package:muzo/widgets/brand_badge.dart';
 import 'package:muzo/widgets/spotify_chips.dart';
 import 'package:muzo/widgets/quick_picks_section.dart';
@@ -1823,28 +1823,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             },
             child: Padding(
               padding: const EdgeInsets.all(4),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Builder(
-                  builder: (context) {
-                    final localPhoto = storage.profilePhotoPath;
-                    if (localPhoto != null && File(localPhoto).existsSync()) {
-                      return Image.file(
-                        File(localPhoto),
-                        height: 34,
-                        width: 34,
-                        fit: BoxFit.cover,
-                      );
-                    }
-                    return Image.asset(
-                      'assets/icon.png',
-                      height: 34,
-                      width: 34,
-                      fit: BoxFit.cover,
-                    );
-                  },
-                ),
-              ),
+              child: UserAvatar(storage: storage, size: 34, borderRadius: BorderRadius.circular(10)),
             ),
           ),
           const SizedBox(width: 12),

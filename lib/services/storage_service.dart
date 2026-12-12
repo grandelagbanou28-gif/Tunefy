@@ -1383,6 +1383,16 @@ class StorageService {
     }
   }
 
+  // Preset avatar (network image URL chosen from built-in list)
+  String? get profileAvatarPreset => _settingsBox.get('profileAvatarPreset');
+  Future<void> setProfileAvatarPreset(String? value) async {
+    if (value == null || value.isEmpty) {
+      await _settingsBox.delete('profileAvatarPreset');
+    } else {
+      await _settingsBox.put('profileAvatarPreset', value);
+    }
+  }
+
   // Updates
   String? get lastUpdateCheck => _settingsBox.get('lastUpdateCheck');
   Future<void> setLastUpdateCheck(String value) =>

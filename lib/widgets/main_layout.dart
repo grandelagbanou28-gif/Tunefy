@@ -656,6 +656,19 @@ class _MainLayoutState extends ConsumerState<MainLayout>
                               fit: BoxFit.cover,
                             );
                           }
+                          final preset = storage.profileAvatarPreset;
+                          if (preset != null && preset.isNotEmpty) {
+                            return CachedNetworkImage(
+                              imageUrl: preset,
+                              height: 36,
+                              width: 36,
+                              fit: BoxFit.cover,
+                              errorWidget: (_, __, ___) => Text(
+                                getInitials(username),
+                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white),
+                              ),
+                            );
+                          }
                           final avatarUrl = storage.avatarUrl;
                           final cachedSvg = storage.getUserAvatar();
                           final isSvg = avatarUrl == null ||

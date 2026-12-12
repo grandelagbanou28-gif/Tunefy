@@ -2,6 +2,7 @@
 
 import 'package:disk_space_plus/disk_space_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
@@ -986,6 +987,26 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
           ),
           if (_kShowPlaybackSection) _buildDivider(),
+
+          // --- Spotify Web ---
+          _buildSectionTitle(
+            'Spotify Web',
+            subtitle: 'Ouvrir Spotify dans le navigateur',
+          ),
+          SliverList(
+            delegate: SliverChildListDelegate([
+              _buildDebugTile(
+                icon: Icons.open_in_new,
+                title: 'Ouvrir Spotify Web',
+                subtitle: 'https://open.spotify.com',
+                onTap: () async {
+                  final uri = Uri.parse('https://open.spotify.com');
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                },
+              ),
+            ]),
+          ),
+          _buildDivider(),
 
           // --- Debug Section ---
           _buildSectionTitle(

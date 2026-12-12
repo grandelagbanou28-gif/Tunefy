@@ -89,6 +89,18 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                               fit: BoxFit.cover,
                             );
                           }
+                          final preset = storage.profileAvatarPreset;
+                          if (preset != null && preset.isNotEmpty) {
+                            return CachedNetworkImage(
+                              imageUrl: preset,
+                              height: 32, width: 32, fit: BoxFit.cover,
+                              errorWidget: (_, __, ___) => Icon(
+                                FluentIcons.person_24_regular,
+                                color: Theme.of(context).colorScheme.onSurface,
+                                size: 20,
+                              ),
+                            );
+                          }
                           if (isSvg && cachedSvg != null) {
                             return SvgPicture.string(cachedSvg, height: 32, width: 32, fit: BoxFit.cover);
                           }

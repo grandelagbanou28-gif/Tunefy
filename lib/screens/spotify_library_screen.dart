@@ -568,23 +568,32 @@ class _SpotifyLibraryScreenState extends ConsumerState<SpotifyLibraryScreen> {
             radius: 17,
             backgroundColor: spotifyDarkGrey,
             child: ClipOval(
-              child: localFile != null
-                  ? Image.file(localFile, height: 34, width: 34,
+              child: () {
+                final preset = storage.profileAvatarPreset;
+                if (localFile != null) {
+                  return Image.file(localFile, height: 34, width: 34,
                       fit: BoxFit.cover,
                       errorBuilder: (_, __, ___) => Image.asset(
                           'assets/covers/app_icon.png',
-                          height: 34, width: 34, fit: BoxFit.cover))
-                  : isSvg && cachedSvg != null
-                  ? SvgPicture.string(cachedSvg, height: 34, width: 34, fit: BoxFit.cover)
-                  : avatarUrl != null && !isSvg
-                      ? CachedNetworkImage(
-                          imageUrl: avatarUrl, height: 34, width: 34, fit: BoxFit.cover,
-                          errorWidget: (_, __, ___) =>
-                              Image.asset('assets/covers/app_icon.png',
-                                  height: 34, width: 34, fit: BoxFit.cover),
-                        )
-                      : Image.asset('assets/covers/app_icon.png',
-                          height: 34, width: 34, fit: BoxFit.cover),
+                          height: 34, width: 34, fit: BoxFit.cover));
+                }
+                if (preset != null && preset.isNotEmpty) {
+                  return CachedNetworkImage(
+                    imageUrl: preset, height: 34, width: 34, fit: BoxFit.cover,
+                    errorWidget: (_, __, ___) => Image.asset('assets/covers/app_icon.png', height: 34, width: 34, fit: BoxFit.cover),
+                  );
+                }
+                if (isSvg && cachedSvg != null) {
+                  return SvgPicture.string(cachedSvg, height: 34, width: 34, fit: BoxFit.cover);
+                }
+                if (avatarUrl != null && !isSvg) {
+                  return CachedNetworkImage(
+                    imageUrl: avatarUrl, height: 34, width: 34, fit: BoxFit.cover,
+                    errorWidget: (_, __, ___) => Image.asset('assets/covers/app_icon.png', height: 34, width: 34, fit: BoxFit.cover),
+                  );
+                }
+                return Image.asset('assets/covers/app_icon.png', height: 34, width: 34, fit: BoxFit.cover);
+              }(),
             ),
           ),
         );
