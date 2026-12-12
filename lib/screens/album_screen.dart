@@ -419,6 +419,14 @@ final img = song.thumbnails.isNotEmpty
                       ),
                     ),
                   ),
+                  if (album.artist.trim().isNotEmpty)
+                    SliverToBoxAdapter(
+                      child: _MoreByArtistSection(
+                        artistName: album.artist.trim(),
+                        currentAlbumId: widget.albumId,
+                        color: _color,
+                      ),
+                    ),
                 ],
                 const SliverPadding(padding: EdgeInsets.only(bottom: 130)),
               ],
@@ -1000,6 +1008,127 @@ class _EmptyTracks extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _MoreByArtistSection extends ConsumerWidget {
+  const _MoreByArtistSection({
+    required this.artistName,
+    required this.currentAlbumId,
+    required this.color,
+  });
+
+  final String artistName;
+  final String currentAlbumId;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
+    return FutureBuilder<List<MuzoItem>>(
+      future: ref.read(deezerApiServiceProvider).albumsForArtist(artistName, limit: 20),
+      builder: (context, snap) {
+        final items = (snap.data ?? const <MuzoItem>[])
+            .where((a) {
+              final id = a.browseId ?? a.album?.id ?? '';
+              return id.isNotEmpty && id != currentAlbumId;
+            })
+            .take(20)
+            .toList();
+        if (items.isEmpty) return const SizedBox.shrink();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 24, 16, 12),
+              child: Text(
+                '${l10n.moreToDiscover} · $artistName',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: spotifyWhite,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            SizedBox(
+              height: 210,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                itemCount: items.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 12),
+                itemBuilder: (context, i) {
+                  final a = items[i];
+                  final cover = a.thumbnails.isNotEmpty ? a.thumbnails.last.url : '';
+                  final id = a.browseId ?? a.album?.id ?? '';
+                  return GestureDetector(
+                    onTap: () {
+                      if (id.isEmpty) return;
+                      HapticFeedback.selectionClick();
+                      Navigator.of(context).push(
+                        SlidePageRoute(
+                          page: AlbumScreen(
+                            albumId: id,
+                            albumName: a.title,
+                            thumbnailUrl: cover.isNotEmpty ? cover : null,
+                          ),
+                        ),
+                      );
+                    },
+                    child: SizedBox(
+                      width: 140,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: cover.isNotEmpty
+                                ? CachedNetworkImage(
+                                    imageUrl: cover,
+                                    width: 140,
+                                    height: 140,
+                                    fit: BoxFit.cover,
+                                    errorWidget: (_, __, ___) => Container(
+                                      width: 140, height: 140, color: spotifyDarkGrey,
+                                      child: const Icon(Icons.album, color: spotifyLightGrey),
+                                    ),
+                                  )
+                                : Container(
+                                    width: 140, height: 140, color: spotifyDarkGrey,
+                                    child: const Icon(Icons.album, color: spotifyLightGrey),
+                                  ),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            a.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: spotifyWhite,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            a.displayArtist.isNotEmpty ? a.displayArtist : artistName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: spotifyLightGrey, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
