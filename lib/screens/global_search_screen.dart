@@ -562,7 +562,14 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
         child: SpotifySpinner(color: Color(0xFF1DB954), strokeWidth: 2),
       ),
       error: (_, __) => Center(
-        child: Text('Search error', style: TextStyle(color: spotifyLightGrey.withValues(alpha: 0.5))),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            'Impossible de charger les résultats. Réessaie.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: spotifyLightGrey.withValues(alpha: 0.7)),
+          ),
+        ),
       ),
     );
   }
