@@ -2001,7 +2001,20 @@ class _MergedNewReleasesSection extends ConsumerWidget {
           showDate: true,
           onTap: (item) {
             HapticFeedback.selectionClick();
-            playSongAndOpenNowPlaying(context, item, openPlayer: false);
+            final handler = ref.read(audioHandlerProvider);
+            final tag = handler.player.sequenceState?.currentSource?.tag;
+            final currentId = (tag as dynamic)?.id?.toString();
+            final same = currentId != null &&
+                item.videoId != null &&
+                currentId == item.videoId;
+            final playing = handler.player.playing;
+            if (same && playing) {
+              handler.pause();
+            } else if (same && !playing) {
+              handler.resume();
+            } else {
+              playSongAndOpenNowPlaying(context, item, openPlayer: false);
+            }
           },
         );
       },
