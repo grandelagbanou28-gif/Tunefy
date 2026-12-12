@@ -9,6 +9,8 @@ import 'package:http/http.dart' as http;
 import 'package:muzo/models/muzo_item.dart';
 import 'package:muzo/providers/category_providers.dart';
 import 'package:muzo/services/audius_api_service.dart';
+import 'package:muzo/services/audiomack_api_service.dart';
+import 'package:muzo/services/boomplay_api_service.dart';
 import 'package:muzo/services/category_curator.dart';
 import 'package:muzo/services/curated_artists_service.dart';
 import 'package:muzo/services/genre_catalog.dart';
@@ -872,6 +874,17 @@ Future<List<MuzoItem>> _buildCategorySongs(Ref ref, String query) async {
             .tracksByGenre(g, limit: 8)
             .then((t) => t.map((t2) => t2.toMuzoItem()).toList())
             .timeout(const Duration(seconds: 8), onTimeout: () => const []),
+      // Audiomack + Boomplay (m?tadonn?es + stream direct quand dispo).
+      ref
+          .read(audiomackApiServiceProvider)
+          .searchTracks(plan.ytifyTerm, limit: 20)
+          .then((t) => t.map((e) => e.toMuzoItem()).toList())
+          .timeout(const Duration(seconds: 10), onTimeout: () => const []),
+      ref
+          .read(boomplayApiServiceProvider)
+          .searchTracks(plan.ytifyTerm, limit: 20)
+          .then((t) => t.map((e) => e.toMuzoItem()).toList())
+          .timeout(const Duration(seconds: 10), onTimeout: () => const []),
     ];
     for (final batch in await Future.wait(fast)) {
       addBatch(batch, genreExact: true);
@@ -945,7 +958,22 @@ Future<List<MuzoItem>> _buildCategorySongs(Ref ref, String query) async {
   }
 
   await Future.wait(sourceQueries.map((q) async {
-    List<MuzoItem> batch = await jamendoBatch(q);
+    final extras = await Future.wait([
+      jamendoBatch(q),
+      ref
+          .read(audiomackApiServiceProvider)
+          .searchTracks(q, limit: 15)
+          .then((t) => t.map((e) => e.toMuzoItem()).toList())
+          .timeout(const Duration(seconds: 10), onTimeout: () => const <MuzoItem>[]),
+      ref
+          .read(boomplayApiServiceProvider)
+          .searchTracks(q, limit: 15)
+          .then((t) => t.map((e) => e.toMuzoItem()).toList())
+          .timeout(const Duration(seconds: 10), onTimeout: () => const <MuzoItem>[]),
+    ]);
+    List<MuzoItem> batch = extras[0];
+    addBatch(extras[1]);
+    addBatch(extras[2]);
     if (batch.isEmpty) {
       try {
         final resp = await apiService
