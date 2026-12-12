@@ -17,6 +17,7 @@ import 'package:muzo/services/content_cache_service.dart';
 import 'package:muzo/services/navigator_key.dart';
 import 'package:muzo/services/storage_service.dart';
 import 'package:muzo/services/youtube_api_service.dart';
+import 'package:muzo/services/muzo_api_service.dart';
 import 'package:muzo/widgets/glass_snackbar.dart';
 import 'package:muzo/services/stream_extraction_service.dart';
 import 'package:http/http.dart' as http;
@@ -244,9 +245,10 @@ class AudioHandler {
     );
   }
 
-  /// Appends ~20 tracks related to the last played one and resumes playback
-  /// from the first of them. Silent no-op while already fetching, when the
-  /// feature is off, or when the backend returns nothing usable.
+  /// Appends related tracks when the queue runs out and resumes playback.
+  /// Uses the repaired /api/related backend (MuzoApiService.getUpNext) first,
+  /// then falls back to YouTubeApiService.getRelatedVideos. Silent no-op while
+  /// already fetching, when autoplay is off, or when nothing usable is found.
   Future<void> _extendQueueWithRadio() async {
     if (_radioExtending) return;
     if (!isAutoplayNotifier.value) return;
@@ -254,26 +256,56 @@ class AudioHandler {
     if (children.isEmpty) return;
     _radioExtending = true;
     try {
-      final seed = _videoIdOf(children.last);
-      if (seed == null || seed.isEmpty) return;
-      final related = await YouTubeApiService().getRelatedVideos(seed);
-      if (related.isEmpty) return;
+      // Try the last few seeds so one dead/empty seed doesn't strand playback.
+      final seeds = <String>[];
+      for (int i = children.length - 1; i >= 0 && seeds.length < 3; i--) {
+        final id = _videoIdOf(children[i]);
+        if (id != null && id.isNotEmpty && !seeds.contains(id)) seeds.add(id);
+      }
+      if (seeds.isEmpty) return;
 
       final known = <String>{
         for (final child in children)
           if (_videoIdOf(child) != null) _videoIdOf(child)!,
       };
       final sources = <AudioSource>[];
-      for (final result in related) {
+
+      void addResult(YtifyResult result) {
         final id = result.videoId;
-        if (id == null || id.isEmpty || !known.add(id)) continue;
+        if (id == null || id.isEmpty || !known.add(id)) return;
         if (result.durationSeconds != null && result.durationSeconds! < 30) {
-          continue;
+          return;
         }
         final source = _createLazyAudioSource(_radioItemFrom(result));
         if (source != null) sources.add(source);
-        if (sources.length >= 20) break;
       }
+
+      for (final seed in seeds) {
+        if (sources.length >= 100) break;
+        // 1) Backend /api/related (fixed to return real LockupView items).
+        try {
+          final upNext = await MuzoApiService(_storage).getUpNext(seed);
+          for (final item in upNext) {
+            addResult(_ytFromMuzo(item));
+            if (sources.length >= 100) break;
+          }
+        } catch (e) {
+          debugPrint('Radio getUpNext failed for $seed: $e');
+        }
+        // 2) Fallback: legacy YouTube related endpoint.
+        if (sources.length < 20) {
+          try {
+            final related = await YouTubeApiService().getRelatedVideos(seed);
+            for (final r in related) {
+              addResult(r);
+              if (sources.length >= 100) break;
+            }
+          } catch (e) {
+            debugPrint('Radio getRelatedVideos failed for $seed: $e');
+          }
+        }
+      }
+
       if (sources.isEmpty) return;
 
       final startIndex = _playlist.children.length;
@@ -289,11 +321,28 @@ class AudioHandler {
       }
       await _player.seek(Duration.zero, index: startIndex);
       _playWithAutoSkip();
+      debugPrint('Radio: queued ${sources.length} related tracks (seeds=${seeds.length})');
     } catch (e) {
       debugPrint('Error extending queue with radio: $e');
     } finally {
       _radioExtending = false;
     }
+  }
+
+  YtifyResult _ytFromMuzo(MuzoItem item) {
+    return YtifyResult(
+      title: item.title,
+      videoId: item.videoId,
+      thumbnails: item.thumbnails
+          .map((t) => YtifyThumbnail(url: t.url, width: t.width, height: t.height))
+          .toList(),
+      artists: (item.artists ?? const [])
+          .map((a) => YtifyArtist(name: a.name, id: a.id))
+          .toList(),
+      durationSeconds: item.durationSeconds,
+      isExplicit: item.isExplicit,
+      resultType: item.resultType,
+    );
   }
 
   /// Fisher-Yates on the queue entries that have not played yet, leaving the
