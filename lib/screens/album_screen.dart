@@ -762,8 +762,7 @@ final img = song.thumbnails.isNotEmpty
                             : 'assets/icons/download.png',
                         width: 32,
                         height: 32,
-                        color:
-                            allDone ? const Color(0xFF1DDA63) : Colors.white70,
+                        color: const Color(0xFF1DDA63),
                       );
                     },
                   ),

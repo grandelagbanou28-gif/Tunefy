@@ -325,8 +325,7 @@ class _CollectionScreenState extends ConsumerState<CollectionScreen> {
                         : 'assets/icons/download.png',
                     width: 24,
                     height: 24,
-                    color:
-                        allDone ? const Color(0xFF1DDA63) : Colors.white70,
+                    color: const Color(0xFF1DDA63),
                   );
                 },
               ),
