@@ -184,7 +184,7 @@ String? catalogGenreFor(String query) {
 /// lists acts that are not that genre at all.
 Future<List<String>> genreSeedArtists(String? catalogGenre) async {
   if (catalogGenre == null) return const <String>[];
-  final charted = await genreChartArtists(catalogGenre, limit: 8);
+  final charted = await genreChartArtists(catalogGenre, limit: 100);
   if (charted.isNotEmpty) return charted;
   await CuratedArtistsService.instance.whenReady();
   return CuratedArtistsService.instance
@@ -217,14 +217,14 @@ final catalogTracksForGenreProvider = FutureProvider.family<
   final charted = await ref
       .read(genreChartSongsProvider((genre: args.genre, offset: args.offset))
           .future);
-  if (charted.isNotEmpty) return charted.take(10).toList();
+  if (charted.isNotEmpty) return charted.take(100).toList();
   if (!service.hasData) return const <MuzoItem>[];
   final artists = service.artistsWhere(args.genre, country: args.country);
   if (artists.isEmpty) return const <MuzoItem>[];
   final api = ref.read(muzoApiServiceProvider);
   final items = <MuzoItem>[];
   final seenIds = <String>{};
-  final want = 10;
+  final want = 100;
   for (var i = 0; i < artists.length && items.length < want; i++) {
     final artist = artists[(args.offset + i) % artists.length];
     try {
@@ -376,12 +376,15 @@ final categoryAlbumsProvider =
   }
 
   if (seeds.isNotEmpty) {
-    for (final seed in seeds.take(6)) {
-      await collect(seed, 4, strict: false);
+    for (final seed in seeds.take(12)) {
+      await collect(seed, 10, strict: false);
+      if (albums.length >= 120) break;
     }
-    await collect(yearTerm, 12, strict: true);
+    if (albums.length < 100) await collect(yearTerm, 60, strict: true);
+    if (albums.length < 100) await collect(query, 60, strict: true);
   } else {
-    await collect(yearTerm, 30, strict: true);
+    await collect(yearTerm, 100, strict: true);
+    if (albums.length < 100) await collect(query, 100, strict: true);
   }
 
   albums.sort((a, b) {
@@ -390,7 +393,7 @@ final categoryAlbumsProvider =
     if (d != 0) return d;
     return b.trackCount.compareTo(a.trackCount);
   });
-  return albums.take(12).toList();
+  return albums.take(100).toList();
 });
 
 /// Real artists for a "Browse All" category (iTunes musicArtist entity).
@@ -407,7 +410,7 @@ final categoryArtistsProvider =
   // covers the genre — its rows are hand-typed names ranked by followers, and
   // for the afro buckets those names are not that genre.
   final catalogGenre = catalogGenreFor(query);
-  final chartSeeds = await genreChartArtists(catalogGenre ?? '', limit: 8);
+  final chartSeeds = await genreChartArtists(catalogGenre ?? '', limit: 100);
   if (chartSeeds.isEmpty && catalogGenre != null) {
     await CuratedArtistsService.instance.whenReady();
     final catalog = CuratedArtistsService.instance.artistsFor(catalogGenre);
@@ -426,7 +429,7 @@ final categoryArtistsProvider =
   if (seeds.isNotEmpty) {
     final artists = <CategoryArtist>[];
     final seen = <String>{};
-    for (final seed in seeds.take(8)) {
+    for (final seed in seeds.take(100)) {
       final key = seed.toLowerCase();
       if (seen.contains(key)) continue;
       seen.add(key);
@@ -511,9 +514,9 @@ final categoryTracksProvider =
   }
 
   Future<void> gatherSeeds({required bool recentOnly}) async {
-    for (final seed in seeds.take(8)) {
+    for (final seed in seeds.take(12)) {
       await collect(seed, 40, recentOnly: recentOnly);
-      if (tracks.length >= 100) return;
+      if (tracks.length >= 120) return;
     }
   }
 
@@ -544,7 +547,7 @@ final categoryTracksProvider =
 final categoryPodcastsProvider =
     FutureProvider.family<List<CategoryPodcast>, String>((ref, query) async {
   if (query.isEmpty) return [];
-  final results = await _itunesSearch(query, 'podcast', 20);
+  final results = await _itunesSearch(query, 'podcast', 100);
   final podcasts = <CategoryPodcast>[];
   final seen = <String>{};
   for (final r in results) {
@@ -563,5 +566,5 @@ final categoryPodcastsProvider =
       ),
     );
   }
-  return podcasts.take(10).toList();
+  return podcasts.take(100).toList();
 });

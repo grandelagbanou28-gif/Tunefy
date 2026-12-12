@@ -243,49 +243,49 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
         if (artists.isNotEmpty)
           _section(
             l10n.popularArtists,
-            child: _artistsRow(artists.take(10).toList()),
+            child: _artistsRow(artists.take(100).toList()),
           ),
         // 2. Nouveaux artistes
         if (artists.length > 6)
           _section(
             l10n.categoryNewArtists,
-            child: _artistsRow(artists.skip(6).take(10).toList()),
+            child: _artistsRow(artists.skip(6).take(100).toList()),
           ),
         // 3. Albums populaires
         if (albums.isNotEmpty)
           _section(
             l10n.popularAlbums,
-            child: _albumsRow(albums.take(10).toList()),
+            child: _albumsRow(albums.take(100).toList()),
           ),
         // 4. Nouveaux albums
         if (newAlbums.isNotEmpty)
           _section(
             l10n.newAlbums,
-            child: _albumsRow(newAlbums.take(10).toList()),
+            child: _albumsRow(newAlbums.take(100).toList()),
           ),
         // 5. Singles populaires
         if (tracks.isNotEmpty)
           _section(
             l10n.categoryPopularSingles,
-            child: _tracksRow(tracks.take(10).toList()),
+            child: _tracksRow(tracks.take(100).toList()),
           ),
         // 6. Nouveaux singles
         if (newTracks.isNotEmpty)
           _section(
             l10n.categoryNewSingles,
-            child: _tracksRow(newTracks.take(10).toList()),
+            child: _tracksRow(newTracks.take(100).toList()),
           ),
         // 7. EP
         if (eps.isNotEmpty)
           _section(
             l10n.categoryEps,
-            child: _albumsRow(eps.take(10).toList()),
+            child: _albumsRow(eps.take(100).toList()),
           ),
         // 8. Playlists
         if (playlists.isNotEmpty)
           _section(
             l10n.categoryPlaylists,
-            child: _playlistsRow(playlists.take(10).toList()),
+            child: _playlistsRow(playlists.take(100).toList()),
           ),
         // 9. Tendances
         _section(l10n.trendingNow, child: _chartsRow()),
@@ -304,7 +304,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
         // 14. Artistes similaires
         if (artists.length > 3)
           _section(l10n.categorySimilarArtists,
-              child: _artistsRow(artists.reversed.take(6).toList())),
+              child: _artistsRow(artists.reversed.take(100).toList())),
       ],
 
       const SliverPadding(padding: EdgeInsets.only(bottom: 130)),
@@ -1471,7 +1471,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
         if (db == null) return -1;
         return db.compareTo(da);
       });
-    return sorted.take(10).toList();
+    return sorted.take(100).toList();
   }
 
   List<CategoryTrack> _sortedTracksByDate(List<CategoryTrack> tracks) {
@@ -1483,7 +1483,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
         if (db == null) return -1;
         return db.compareTo(da);
       });
-    return sorted.take(10).toList();
+    return sorted.take(100).toList();
   }
 
   // ─── Actions ───
@@ -1692,14 +1692,14 @@ class _SubCategoryRow extends ConsumerWidget {
             if (repeated) continue;
             if (artist.isNotEmpty) staged.add(artist);
             pending.add(song);
-            if (pending.length >= 18) break;
+            if (pending.length >= 100) break;
           }
           if (pending.isEmpty) {
             // Une ligne entièrement doublonnée par une section plus haut sur la
             // page ne doit pas devenir invisible — surtout hors-ligne, où ces
             // titres sont les seuls disponibles. On la rend avec son propre
             // contenu, sans la revendiquer pour les suivantes.
-            visible = songs.take(18).toList();
+            visible = songs.take(100).toList();
           } else {
             usedArtists.addAll(staged);
             claimed[cacheKey] = pending;

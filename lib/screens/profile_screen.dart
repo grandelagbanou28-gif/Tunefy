@@ -339,7 +339,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   ),
                   const SizedBox(height: 8),
 
-                  // --- Premium Card ---
+                  // --- Plan (gratuit) ---
                   Container(
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
