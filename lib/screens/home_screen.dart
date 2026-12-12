@@ -30,6 +30,8 @@ import 'package:muzo/screens/settings_screen.dart';
 import 'package:muzo/services/curated_artists_service.dart';
 import 'package:muzo/services/trending_service.dart';
 import 'package:muzo/services/itunes_api_service.dart';
+import 'package:muzo/services/jamendo_api_service.dart';
+import 'package:muzo/services/audius_api_service.dart';
 import 'package:muzo/data/curated_new_releases_2026.dart';
 import 'package:muzo/providers/search_provider.dart';
 
@@ -191,7 +193,7 @@ final homeSearchProvider =
       }
     }
     final items = collected;
-    // Re-order so fresh tracks (2026 → 2025) surface first in the rap/mix
+    // Re-order so fresh tracks (2026 -> 2025) surface first in the rap/mix
     // sections, instead of always showing stale 2024/2025 hits. Songs whose
     // recency is unknown stay in place so a section never turns empty.
     items.sort((a, b) {
@@ -203,6 +205,41 @@ final homeSearchProvider =
       if (db >= 9999) return -1;
       return da.compareTo(db);
     });
+
+    // Fallback: when the worker search comes back empty (network hiccup /
+    // worker down), fill from Jamendo + Audius so the shelf never disappears
+    // (fixes "gospel ne charge jamais" and other query shelves).
+    if (items.isEmpty) {
+      final jamendo = ref.read(jamendoApiServiceProvider);
+      final audius = ref.read(audiusApiServiceProvider);
+      final extra = <MuzoItem>[];
+      try {
+        final q = query.toLowerCase();
+        final tag = q.contains('gospel') || q.contains('worship') || q.contains('christian')
+            ? 'gospel'
+            : (q.contains('afro') ? 'afropop' : (q.contains('rap') || q.contains('hip') ? 'hiphop' : (q.contains('jazz') ? 'jazz' : null)));
+        if (tag != null) {
+          final jt = await jamendo.tracksByTag(tag, limit: 30).timeout(const Duration(seconds: 10));
+          extra.addAll(jt.map((t) => t.toMuzoItem()));
+        }
+        if (extra.length < 20) {
+          final js = await jamendo.searchTracks(query, limit: 30).timeout(const Duration(seconds: 10));
+          extra.addAll(js.map((t) => t.toMuzoItem()));
+        }
+      } catch (_) {}
+      try {
+        final as = await audius.searchTracks(query, limit: 20).timeout(const Duration(seconds: 10));
+        extra.addAll(as.map((t) => t.toMuzoItem()));
+      } catch (_) {}
+      final seen2 = <String>{...seen};
+      for (final r in extra) {
+        final id = r.videoId;
+        if (id == null || id.isEmpty || !seen2.add(id)) continue;
+        items.add(r);
+        if (items.length >= 100) break;
+      }
+    }
+
     return items.take(100).toList();
   } catch (_) {
     return <MuzoItem>[];
