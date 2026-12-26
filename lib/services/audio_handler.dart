@@ -1330,13 +1330,28 @@ var safeStart = 0;
     debugPrint('AudioHandler: re-resolving $videoId '
         '(attempt $_retryCount, avoiding $_avoidedSources)');
 
-    final url = await StreamExtractionService.getStreamUrl(
+    var url = await StreamExtractionService.getStreamUrl(
       videoId,
       title: tag.title,
       artist: tag.artist,
       avoidSources: _avoidedSources,
       priority: true,
     );
+    // Un id YouTube peut mourir (vidéo retirée/quarantaine) alors que la
+    // CHANSON existe toujours : rechasse par titre (mémoire permanente puis
+    // recherche on-device) plutôt que d'annoncer « indisponible » et de
+    // sauter. C'est la dernière couche anti-échec avant le skip.
+    if ((url == null || url.isEmpty) && tag.title.isNotEmpty) {
+      url = await StreamExtractionService.getStreamUrlByTitle(
+        videoId,
+        title: tag.title,
+        artist: tag.artist,
+        avoidSources: _avoidedSources,
+      );
+      if (url != null && url.isNotEmpty) {
+        debugPrint('AudioHandler: recovered $videoId by re-hunting the title');
+      }
+    }
     if (url == null || url.isEmpty) return false;
 
     await _player.setAudioSource(

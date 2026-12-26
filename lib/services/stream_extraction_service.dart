@@ -351,15 +351,29 @@ class StreamExtractionService {
     _warmInFlight++;
     unawaited(() async {
       try {
-        // Voie on-device d'abord (PC éteint) : trouve la vidéo par titre puis
-        // la résout depuis l'IP de l'appareil. Le relay ne reste qu'en
-        // secours, pour les titres que la recherche n'a pas retrouvés.
+        // Voie on-device d'abord (PC éteint) : mémoire du titre, puis chasse
+        // par titre avec candidats multiples, résolus depuis l'IP de
+        // l'appareil. Le relay ne reste qu'en secours.
         String? url;
-        final ytId = await _findYoutubeIdForTitle(title, artist ?? '');
-        if (ytId != null && ytId.isNotEmpty && !isMetadataSeedId(ytId)) {
-          url = await getStreamUrl(ytId,
+        final cleanArtist = _cleanArtist(artist ?? '');
+        final remembered = await _recallYtId(title, cleanArtist);
+        if (remembered != null) {
+          url = await getStreamUrl(remembered,
                   title: title, artist: artist, priority: false)
               .timeout(const Duration(seconds: 60));
+          if (url == null || url.isEmpty) await _forgetYtId(title, cleanArtist);
+        }
+        if (url == null || url.isEmpty) {
+          final ytIds = await _findYtIdsForTitle(title, cleanArtist);
+          for (final ytId in ytIds.take(3)) {
+            url = await getStreamUrl(ytId,
+                    title: title, artist: artist, priority: false)
+                .timeout(const Duration(seconds: 60));
+            if (url != null && url.isNotEmpty) {
+              await _rememberYtId(title, cleanArtist, ytId);
+              break;
+            }
+          }
         }
         url ??= await _getYtDlpStreamUrl(videoId, title: title, artist: artist)
             .timeout(const Duration(seconds: 60));
@@ -1940,10 +1954,70 @@ static Future<String?> ensurePlayableUrl(
   /// seed (typical when the PC relay is offline). The returned id is then fed
   /// into the normal on-device cascade, which can work from a mobile IP even
   /// when datacenter relays are bot-checked.
-  static Future<String?> _findYoutubeIdForTitle(
+  // ── Mémoire titre -> vidéo YouTube ──────────────────────────────────────
+  // Une fois la BONNE vidéo trouvée pour un titre, elle est gravée sur disque :
+  // le tap suivant n'a plus besoin ni du worker ni d'une recherche YouTube
+  // (zéro rate-limit, zéro latence — le réflexe « comme Spotify »). Si la
+  // vidéo meurt plus tard, l'entrée est effacée et on rechasse.
+  static Box? _ytMatchBox;
+  static const String _ytMatchBoxName = 'yt_title_match_v1';
+  static const Duration _ytMatchTtl = Duration(days: 14);
+
+  static Future<Box> _ytMatches() async {
+    if (_ytMatchBox != null && _ytMatchBox!.isOpen) return _ytMatchBox!;
+    final box = await Hive.openBox(_ytMatchBoxName);
+    _ytMatchBox = box;
+    return box;
+  }
+
+  static String _ytMatchKey(String title, String artist) =>
+      '${_normMatch(title)}|${_normMatch(artist)}';
+
+  static Future<String?> _recallYtId(String title, String artist) async {
+    try {
+      final box = await _ytMatches();
+      final raw = box.get(_ytMatchKey(title, artist));
+      if (raw is! Map) return null;
+      final ts = (raw['ts'] as num?)?.toInt() ?? 0;
+      if (DateTime.now().millisecondsSinceEpoch - ts >
+          _ytMatchTtl.inMilliseconds) {
+        await box.delete(_ytMatchKey(title, artist));
+        return null;
+      }
+      final id = (raw['id'] ?? '').toString();
+      return id.isEmpty || isMetadataSeedId(id) ? null : id;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> _rememberYtId(
+      String title, String artist, String id) async {
+    if (id.isEmpty || isMetadataSeedId(id)) return;
+    try {
+      final box = await _ytMatches();
+      await box.put(_ytMatchKey(title, artist), {
+        'id': id,
+        'ts': DateTime.now().millisecondsSinceEpoch,
+      });
+    } catch (_) {}
+  }
+
+  static Future<void> _forgetYtId(String title, String artist) async {
+    try {
+      final box = await _ytMatches();
+      await box.delete(_ytMatchKey(title, artist));
+    } catch (_) {}
+  }
+
+  /// Chasse par titre : renvoie les identifiants classés du meilleur au
+  /// moins bon (score >= 2). Plusieurs candidats car le premier peut être
+  /// une vidéo retirée/bloquée — on enchaîne sur le suivant au lieu
+  /// d'abandonner la piste.
+  static Future<List<String>> _findYtIdsForTitle(
       String title, String artist) async {
     final q = '$title $artist'.trim();
-    if (q.isEmpty) return null;
+    if (q.isEmpty) return const [];
     final query = _asciiFold(q);
 
     // Chasse par titre : worker cloud d'abord (il filtre « songs »), puis
@@ -1995,12 +2069,11 @@ static Future<String?> ensurePlayableUrl(
       debugPrint('StreamExtraction: on-device search found '
           '${results.length} candidates for "$q"');
     }
-    if (results.isEmpty) return null;
+    if (results.isEmpty) return const [];
 
     final needleTitle = _normMatch(title);
     final needleArtist = _normMatch(artist);
-    String? bestId;
-    var bestScore = -1;
+    final scored = <({String id, int score})>[];
     for (final map in results) {
       final id = map['videoId'] ?? '';
       if (id.isEmpty || isMetadataSeedId(id)) continue;
@@ -2015,13 +2088,14 @@ static Future<String?> ensurePlayableUrl(
           (rArtist.contains(needleArtist) || needleArtist.contains(rArtist))) {
         score += 2;
       }
-      if (score > bestScore) {
-        bestScore = score;
-        bestId = id;
-        if (score >= 5) break;
+      // Un titre seul (score 3) reste utile quand l'artiste n'est pas dans
+      // le résultat du worker ; sous 2, c'est un autre morceau.
+      if (score >= 2 && !scored.any((s) => s.id == id)) {
+        scored.add((id: id, score: score));
       }
     }
-    return bestScore >= 2 ? bestId : null;
+    scored.sort((a, b) => b.score.compareTo(a.score));
+    return [for (final s in scored.take(4)) s.id];
   }
 
   static String _asciiFold(String s) {
@@ -2059,14 +2133,32 @@ static Future<String?> ensurePlayableUrl(
     }
     final cleanArtist = _cleanArtist(artist ?? '');
 
-    // 1) Chasse par titre ON-DEVICE d'abord : le worker (ou la recherche
-    // YouTube de l'appareil) trouve l'identifiant de la bonne vidéo, puis la
-    // cascade complète (visionos, explode, saavn…) la résout depuis l'IP du
-    // téléphone. L'ordre importe : le relay (PC éteint + cloud bot-checké)
-    // partait en premier et pouvait faire perdre 80 s avant même la première
-    // vraie tentative.
-    final ytId = await _findYoutubeIdForTitle(title, cleanArtist);
-    if (ytId != null && ytId.isNotEmpty && !isMetadataSeedId(ytId)) {
+    // 1) Mémoire permanente : si ce titre a déjà été résolu, on rejoue
+    // l'identifiant gravé sur disque — aucune recherche, aucun risque de
+    // rate-limit, resolution en ~0,4 s. Si la vidéo est morte entre-temps,
+    // on efface et on rechasse juste en dessous.
+    final remembered = await _recallYtId(title, cleanArtist);
+    if (remembered != null) {
+      final viaYt = await getStreamUrl(
+        remembered,
+        title: title,
+        artist: cleanArtist,
+        durationSeconds: durationSeconds,
+        avoidSources: avoidSources,
+      );
+      if (viaYt != null && viaYt.isNotEmpty) {
+        await _cacheStreamUrl(videoId, viaYt);
+        return viaYt;
+      }
+      await _forgetYtId(title, cleanArtist);
+    }
+
+    // 2) Chasse par titre ON-DEVICE : le worker (ou la recherche YouTube de
+    // l'appareil) classe les candidats, et on essaie le meilleur puis le
+    // suivant — le 1er résultat peut être une vidéo retirée ou bloquée.
+    // Le relay (PC éteint + cloud bot-checké) reste en dernier recours.
+    final ytIds = await _findYtIdsForTitle(title, cleanArtist);
+    for (final ytId in ytIds.take(3)) {
       debugPrint(
           'StreamExtraction: seed $videoId -> yt $ytId via title search');
       final viaYt = await getStreamUrl(
@@ -2077,12 +2169,13 @@ static Future<String?> ensurePlayableUrl(
         avoidSources: avoidSources,
       );
       if (viaYt != null && viaYt.isNotEmpty) {
+        await _rememberYtId(title, cleanArtist, ytId);
         await _cacheStreamUrl(videoId, viaYt);
         return viaYt;
       }
     }
 
-    // 2) Relay (ytsearch1) en secours : il résout la chanson exacte quand la
+    // 3) Relay (ytsearch1) en secours : il résout la chanson exacte quand la
     // recherche ci-dessus n'a rien donné. Budget réduit à 60 s — le PC étant
     // éteint en permanence, seul le relay cloud peut répondre, et il est
     // bot-checké sur les nouveautés.
@@ -2101,7 +2194,7 @@ static Future<String?> ensurePlayableUrl(
       _recordFail('ytdlp', threshold: 6);
     }
 
-    // 3) Last resort only: CC/catalogue sources. Fast but fuzzy — they may
+    // 4) Last resort only: CC/catalogue sources. Fast but fuzzy — they may
     // return a different track, so they never outrank the real song above.
     final fuzzyAttempts = <(String, Future<String?>)>[
       if (!avoidSources.contains('saavn') && !_isDown('saavn'))
