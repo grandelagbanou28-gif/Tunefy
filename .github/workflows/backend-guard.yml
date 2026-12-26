@@ -1,0 +1,40 @@
+name: Backend worker integrity
+
+# Le worker Vercel (rootDir=backend) build à chaque push. Le 3-7 décembre
+# 2026, les fichiers Node du worker (api/app.js, routes/, vercel.json) avaient
+# disparu de main : chaque deploy échouait silencieusement ("fsPath") pendant
+# des jours. Ce garde-fou échoue EN ROUGE sur le push si la structure casse,
+# au lieu de laisser Vercel crouler tout seul.
+on:
+  push:
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-guard.yml'
+  pull_request:
+    paths:
+      - 'backend/**'
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fichiers d'entrée du worker présents
+        run: |
+          missing=0
+          for f in backend/api/app.js backend/vercel.json backend/package.json backend/package-lock.json; do
+            if [ ! -f "$f" ]; then echo "MANQUANT: $f"; missing=1; fi
+          done
+          for d in backend/routes backend/lib; do
+            if [ ! -d "$d" ]; then echo "DOSSIER MANQUANT: $d"; missing=1; fi
+          done
+          if [ "$missing" = "1" ]; then
+            echo "Le worker Vercel ne pourra pas build — restaurez ces fichiers."
+            exit 1
+          fi
+          echo "OK: structure du worker intacte"
+
+      - name: npm ci (détecte un lockfile cassé avant Vercel)
+        working-directory: backend
+        run: npm ci --ignore-scripts
