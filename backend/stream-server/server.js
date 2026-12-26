@@ -38,6 +38,15 @@ const VERIFY_TIMEOUT_MS = 8 * 1000;
 const CLIENT_TIMEOUT_SECONDS = 30;
 const GLOBAL_BUDGET_SECONDS = 90;
 
+// JS runtime pour les challenges YouTube (n-sig). yt-dlp >= 2025 recommande
+// un runtime JS + composant ejs. Node est présent sur cette machine.
+// Config via env (grqz/yt-dlp style): YTDLP_JS_RUNTIMES="node" ou "node:/path"
+// YTDLP_REMOTE_COMPONENTS="ejs:github" (défaut) pour résoudre les challenges.
+const YTDLP_JS_RUNTIMES = process.env.YTDLP_JS_RUNTIMES || 'node';
+const YTDLP_REMOTE_COMPONENTS = process.env.YTDLP_REMOTE_COMPONENTS || 'ejs:github';
+// Args extracteur supplémentaires (ex: "youtube:player_client=default,-web_safari")
+const YTDLP_EXTRACTOR_ARGS_EXTRA = process.env.YTDLP_EXTRACTOR_ARGS_EXTRA || '';
+
 const MOBILE_UA =
   'Mozilla/5.0 (Linux; Android 6.0; Nexus 5 Build/MRA58N) ' +
   'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/65.0.3325.181 Mobile Safari/537.36';
@@ -275,7 +284,9 @@ async function verifyUrl(url) {
 //         pour afficher le VRAI clip de l'artiste (une URL audio ne peut pas
 //         être dessinée par un VideoPlayer).
 const FORMATS = {
-  audio: 'ba/b',
+  // 'ba' alone échoue parfois ("Requested format is not available") selon client/IP;
+  // on garde une chaîne de repli plus permissive.
+  audio: 'ba[acodec!=none]/ba/bestaudio/best',
   video: 'best[height<=480][ext=mp4]/best[height<=480]/bestvideo[height<=480]+bestaudio/best',
 };
 
@@ -283,13 +294,22 @@ function extractForClient(videoId, clientSet, kind = 'audio') {
   return new Promise((resolve) => {
     const cmd = [
       '--no-warnings',
+      '--no-progress',
       '--no-playlist',
+      '--no-check-certificates',
       '-f', FORMATS[kind] || FORMATS.audio,
       '--get-url',
       '--socket-timeout', '20',
+      '--retries', '1',
+      '--extractor-retries', '1',
     ];
-    // clientSet vide = défaut yt-dlp (aucun --extractor-args).
+    // JS runtime + ejs remote component (YouTube n-sig / challenges).
+    // Cf. grqz/yt-dlp + yt-dlp-ejs / bgutil-ytdlp-pot-provider ecosystem.
+    if (YTDLP_JS_RUNTIMES) cmd.push('--js-runtimes', YTDLP_JS_RUNTIMES);
+    if (YTDLP_REMOTE_COMPONENTS) cmd.push('--remote-components', YTDLP_REMOTE_COMPONENTS);
+    // clientSet vide = défaut yt-dlp (aucun --extractor-args client).
     if (clientSet) cmd.push('--extractor-args', clientSet);
+    if (YTDLP_EXTRACTOR_ARGS_EXTRA) cmd.push('--extractor-args', YTDLP_EXTRACTOR_ARGS_EXTRA);
     cmd.push('--', videoId);
     execFile(
       YTDLP_CMD,
@@ -522,8 +542,18 @@ app.get('/api/proxy', async (req, res) => {
     res.status(400).json({ error: 'invalid videoId' });
     return;
   }
+
+  const resolveUpstream = async () => {
+    const result = await resolve(videoId, kindOf(req), {
+      title: req.query.title,
+      artist: req.query.artist,
+    });
+    return result;
+  };
+
   let rawUrl = streamUrl;
   let cached = false;
+  let fromClient = !!rawUrl;
 
   // SSRF : l'appelant peut envoyer n'importe quelle URL ici. On ne relaie que
   // des hôtes publics ; sinon on retombe sur une résolution yt-dlp interne
@@ -533,6 +563,7 @@ app.get('/api/proxy', async (req, res) => {
     if (!check.allowed) {
       console.log(`[${new Date().toISOString()}] /api/proxy blocked upstream (${check.reason}): ${String(rawUrl).slice(0, 120)}`);
       rawUrl = '';
+      fromClient = false;
     }
   }
 
@@ -541,54 +572,72 @@ app.get('/api/proxy', async (req, res) => {
       res.status(400).json({ error: 'missing videoId' });
       return;
     }
-    const result = await resolve(videoId, kindOf(req), {
-      title: req.query.title,
-      artist: req.query.artist,
-    });
+    const result = await resolveUpstream();
     if (!result.url) {
       console.log(`[${new Date().toISOString()}] /api/proxy videoId=${videoId} => NULL`);
       res.status(502).json({ error: result.error || 'no stream found' });
       return;
     }
     rawUrl = result.url;
-    cached = result.cached;
+    cached = !!result.cached;
   }
 
-  const mod = rawUrl.startsWith('https:') ? https : http;
-  const headers = { 'User-Agent': MOBILE_UA };
   const range = req.get('range');
-  if (range) headers.Range = range;
-
-  const up = mod.request(
-    rawUrl,
-    { headers, signal: AbortSignal.timeout(120 * 1000) },
-    (upstream) => {
-      const status = upstream.statusCode || 200;
-      res.status(status);
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Content-Type', upstream.headers['content-type'] || 'audio/mpeg');
-      if (upstream.headers['content-length']) res.setHeader('Content-Length', upstream.headers['content-length']);
-      if (upstream.headers['content-range']) res.setHeader('Content-Range', upstream.headers['content-range']);
-      console.log(`[${new Date().toISOString()}] /api/proxy videoId=${videoId} => ${status} (cached=${cached}) [${Date.now() - started}ms]`);
-      upstream.pipe(res);
-      upstream.on('error', () => res.destroy());
-    }
-  );
-  up.on('error', (e) => {
-    if (!res.headersSent) {
-      res.status(502).json({ error: `upstream: ${e.message}` });
-    } else {
-      res.destroy();
-    }
+  const doRequest = (url) => new Promise((resolveUp) => {
+    const mod = url.startsWith('https:') ? https : http;
+    const headers = { 'User-Agent': MOBILE_UA };
+    if (range) headers.Range = range;
+    const up = mod.request(
+      url,
+      { headers, signal: AbortSignal.timeout(120 * 1000) },
+      (upstream) => resolveUp({ upstream, error: null })
+    );
+    up.on('error', (e) => resolveUp({ upstream: null, error: e }));
+    up.end();
   });
-  up.end();
+
+  let { upstream, error } = await doRequest(rawUrl);
+  let status = upstream ? (upstream.statusCode || 200) : 0;
+
+  // URL googlevideo expirée/403 : on purge le cache et on re-résout une fois.
+  const shouldRetry = !!videoId && (error || [401, 403, 410, 429, 500, 502, 503].includes(status));
+  if (shouldRetry) {
+    if (upstream) try { upstream.resume(); } catch (_) {}
+    const cacheKey = cacheKeyOf(videoId, kindOf(req));
+    CACHE.delete(cacheKey);
+    const retry = await resolveUpstream();
+    if (retry && retry.url && retry.url !== rawUrl) {
+      console.log(`[${new Date().toISOString()}] /api/proxy videoId=${videoId} retry after ${status || 'error'}`);
+      rawUrl = retry.url;
+      cached = !!retry.cached;
+      ({ upstream, error } = await doRequest(rawUrl));
+      status = upstream ? (upstream.statusCode || 200) : 0;
+    }
+  }
+
+  if (error || !upstream) {
+    if (!res.headersSent) {
+      res.status(502).json({ error: `upstream: ${error ? error.message : 'no response'}` });
+    }
+    return;
+  }
+
+  res.status(status);
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Content-Type', upstream.headers['content-type'] || 'audio/mpeg');
+  if (upstream.headers['content-length']) res.setHeader('Content-Length', upstream.headers['content-length']);
+  if (upstream.headers['content-range']) res.setHeader('Content-Range', upstream.headers['content-range']);
+  console.log(`[${new Date().toISOString()}] /api/proxy videoId=${videoId} => ${status} (cached=${cached}) [${Date.now() - started}ms]`);
+  upstream.pipe(res);
+  upstream.on('error', () => res.destroy());
 });
 
 // Vercel/serverless compatible : export l'app Express.
 if (require.main === module) {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[${new Date().toISOString()}] tunefy-stream-server listening on 0.0.0.0:${PORT}`);
+    console.log(`[${new Date().toISOString()}] yt-dlp=${YTDLP_CMD} js-runtimes=${YTDLP_JS_RUNTIMES || '(none)'} remote-components=${YTDLP_REMOTE_COMPONENTS || '(none)'} extra-args=${YTDLP_EXTRACTOR_ARGS_EXTRA || '(none)'}`);
   });
 } else {
   module.exports = app;

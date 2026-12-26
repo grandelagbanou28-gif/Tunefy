@@ -15,6 +15,7 @@ import 'package:muzo/services/playability_geo_service.dart';
 import 'package:muzo/services/stream_endpoint_resolver.dart';
 import 'package:muzo/services/youtube_api_service.dart';
 import 'package:muzo/services/youtube_music_auth.dart';
+import 'package:muzo/services/yt_innertube_resolver.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 class _SourceHealth {
@@ -143,6 +144,11 @@ class StreamExtractionService {
         if (title != null && title.isNotEmpty)
           getSaavnStreamUrl(title, artist ?? '', durationSeconds: durationSeconds)
               .timeout(const Duration(seconds: 15)),
+        // On-device d'abord : visitorData + player VISIONOS depuis l'IP du
+        // téléphone, sans passer par le PC ni un relay cloud bot-checké.
+        _youtubeSlot(() => YtInnertubeResolver.resolve(videoId,
+                preferLowBitrate: preferLowBitrate),
+            timeout: const Duration(seconds: 20)),
         _getYoutubeExplodeAudioUrl(videoId),
         _getInvidiousStreamUrl(videoId).timeout(const Duration(seconds: 12)),
         _getYouTubeMusicStreamUrl(videoId),
@@ -225,6 +231,11 @@ class StreamExtractionService {
             artist ?? '',
             durationSeconds: durationSeconds,
           ).timeout(const Duration(seconds: 15))),
+        // Résolution on-device pendant le scroll : pas de PC ni de relay
+        // requis, deux requêtes depuis l'IP de l'appareil.
+        if (!isMetadataSeedId(videoId))
+          _quiet(YtInnertubeResolver.resolve(videoId)
+              .timeout(const Duration(seconds: 20))),
         // A seed id is not a YouTube video, so the relay can only burn its full
         // budget on it; those items are matched by title alone. This is shelf
         // enrichment, resolved in batches of three while the home screen waits:
@@ -340,8 +351,18 @@ class StreamExtractionService {
     _warmInFlight++;
     unawaited(() async {
       try {
-        final url = await _getYtDlpStreamUrl(videoId, title: title, artist: artist)
-            .timeout(const Duration(seconds: 85));
+        // Voie on-device d'abord (PC éteint) : trouve la vidéo par titre puis
+        // la résout depuis l'IP de l'appareil. Le relay ne reste qu'en
+        // secours, pour les titres que la recherche n'a pas retrouvés.
+        String? url;
+        final ytId = await _findYoutubeIdForTitle(title, artist ?? '');
+        if (ytId != null && ytId.isNotEmpty && !isMetadataSeedId(ytId)) {
+          url = await getStreamUrl(ytId,
+                  title: title, artist: artist, priority: false)
+              .timeout(const Duration(seconds: 60));
+        }
+        url ??= await _getYtDlpStreamUrl(videoId, title: title, artist: artist)
+            .timeout(const Duration(seconds: 60));
         if (url != null && url.isNotEmpty) {
           await _cacheStreamUrl(videoId, url);
           _recordOk('ytdlp');
@@ -964,12 +985,10 @@ static Future<String?> ensurePlayableUrl(
       });
       final resp = await client
           .get(uri)
-          // yt-dlp needs 10-20s to extract a page on a cold cache, and a
-          // title-only resolve (ytsearch1) measures 36s with cookies / 75s
-          // without on the PC. The relay itself allows 90s, so staying under
-          // it at 28s guaranteed a timeout on every seed that has no real
-          // videoId — the exact "no sound" failure.
-          .timeout(const Duration(seconds: 85));
+          // yt-dlp needs 10-20s on cold cache; title-only (ytsearch1) can take
+          // ~35-60s. Keep enough budget for real resolves but fail before the
+          // whole player flow feels dead when PC/relay is unavailable.
+          .timeout(const Duration(seconds: 45));
       if (resp.statusCode == 200) {
         final body = (jsonDecode(resp.body) as Map).cast<String, dynamic>();
         final url = body['url'] as String?;
@@ -986,7 +1005,7 @@ static Future<String?> ensurePlayableUrl(
       }
     } on TimeoutException {
       // The relay was still inside yt-dlp; that is a slow PC, not a dead video.
-      debugPrint('StreamExtraction: [LocalRelay] no answer in 28s');
+      debugPrint('StreamExtraction: [LocalRelay] timeout (45s)');
     } catch (e) {
       final text = e.toString();
       if (text.contains('Connection refused') ||
@@ -1926,58 +1945,83 @@ static Future<String?> ensurePlayableUrl(
     final q = '$title $artist'.trim();
     if (q.isEmpty) return null;
     final query = _asciiFold(q);
-    final uri = Uri.parse(
-            '${ApiConstants.extendedWorkerBaseUrl}/api/search')
-        .replace(queryParameters: {'q': query, 'filter': 'songs'});
+
+    // Chasse par titre : worker cloud d'abord (il filtre « songs »), puis
+    // recherche YouTube ON-DEVICE en secours — le PC étant éteint en
+    // permanence, aucun chemin de lecture ne doit dépendre d'un service
+    // cloud pour trouver l'identifiant de la bonne vidéo.
+    List<Map<String, String>>? results;
     try {
+      final uri = Uri.parse(
+              '${ApiConstants.extendedWorkerBaseUrl}/api/search')
+          .replace(queryParameters: {'q': query, 'filter': 'songs'});
       final resp = await http
           .get(uri)
           .timeout(const Duration(seconds: 12));
-      if (resp.statusCode != 200) return null;
-      final decoded = jsonDecode(resp.body);
-      final rawResults = decoded is Map<String, dynamic>
-          ? decoded['results']
-          : decoded is List
-              ? decoded
-              : null;
-      if (rawResults is! List) return null;
-      final needleTitle = _normMatch(title);
-      final needleArtist = _normMatch(artist);
-      String? bestId;
-      var bestScore = -1;
-      for (final raw in rawResults.take(12)) {
-        if (raw is! Map) continue;
-        final map = raw.cast<String, dynamic>();
-        final id = (map['videoId'] ?? map['id'] ?? '').toString().trim();
-        if (id.isEmpty || isMetadataSeedId(id)) continue;
-        final rTitle = _normMatch((map['title'] ?? '').toString());
-        final artistsRaw = map['artists'];
-        final rArtist = _normMatch(artistsRaw is List
-            ? artistsRaw
-                .whereType<Map>()
-                .map((a) => (a['name'] ?? '').toString())
-                .join(' ')
-            : (map['artist'] ?? artistsRaw ?? '').toString());
-        var score = 0;
-        if (needleTitle.isNotEmpty &&
-            (rTitle == needleTitle || rTitle.contains(needleTitle))) {
-          score += 3;
-        }
-        if (needleArtist.isNotEmpty &&
-            (rArtist.contains(needleArtist) || needleArtist.contains(rArtist))) {
-          score += 2;
-        }
-        if (score > bestScore) {
-          bestScore = score;
-          bestId = id;
-          if (score >= 5) break;
+      if (resp.statusCode == 200) {
+        final decoded = jsonDecode(resp.body);
+        final rawResults = decoded is Map<String, dynamic>
+            ? decoded['results']
+            : decoded is List
+                ? decoded
+                : null;
+        if (rawResults is List) {
+          results = [
+            for (final raw in rawResults.take(12))
+              if (raw is Map)
+                {
+                  'videoId': (raw['videoId'] ?? raw['id'] ?? '').toString(),
+                  'title': (raw['title'] ?? '').toString(),
+                  'artist': raw['artists'] is List
+                      ? (raw['artists'] as List)
+                          .whereType<Map>()
+                          .map((a) => (a['name'] ?? '').toString())
+                          .join(' ')
+                      : (raw['artist'] ?? '').toString(),
+                },
+          ];
         }
       }
-      return bestScore >= 2 ? bestId : null;
     } catch (e) {
-      debugPrint('StreamExtraction: title->ytId lookup failed for "$q": $e');
-      return null;
+      debugPrint('StreamExtraction: worker title->ytId failed for "$q": $e');
     }
+
+    if (results == null || results.isEmpty) {
+      final local = await YtInnertubeResolver.search(q, limit: 10);
+      results = [
+        for (final e in local)
+          {'videoId': e.key, 'title': e.value, 'artist': ''},
+      ];
+      debugPrint('StreamExtraction: on-device search found '
+          '${results.length} candidates for "$q"');
+    }
+    if (results.isEmpty) return null;
+
+    final needleTitle = _normMatch(title);
+    final needleArtist = _normMatch(artist);
+    String? bestId;
+    var bestScore = -1;
+    for (final map in results) {
+      final id = map['videoId'] ?? '';
+      if (id.isEmpty || isMetadataSeedId(id)) continue;
+      final rTitle = _normMatch(map['title'] ?? '');
+      final rArtist = _normMatch(map['artist'] ?? '');
+      var score = 0;
+      if (needleTitle.isNotEmpty &&
+          (rTitle == needleTitle || rTitle.contains(needleTitle))) {
+        score += 3;
+      }
+      if (needleArtist.isNotEmpty &&
+          (rArtist.contains(needleArtist) || needleArtist.contains(rArtist))) {
+        score += 2;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestId = id;
+        if (score >= 5) break;
+      }
+    }
+    return bestScore >= 2 ? bestId : null;
   }
 
   static String _asciiFold(String s) {
@@ -2015,26 +2059,12 @@ static Future<String?> ensurePlayableUrl(
     }
     final cleanArtist = _cleanArtist(artist ?? '');
 
-    // 1) Relay first (local PC via adb reverse, then cloud). This is the only
-    // source that resolves the exact requested song via ytsearch1.
-    if (!avoidSources.contains('ytdlp') && !_isDown('ytdlp')) {
-      final relayUrl = await _quiet(
-        _getYtDlpStreamUrl(videoId, title: title, artist: cleanArtist)
-            .timeout(const Duration(seconds: 80)),
-      );
-      if (relayUrl != null && relayUrl.isNotEmpty) {
-        _recordOk('ytdlp');
-        debugPrint('StreamExtraction: seed $videoId streamed via ytdlp');
-        isSaavnCache[videoId] = false;
-        await _cacheStreamUrl(videoId, relayUrl);
-        return relayUrl;
-      }
-      _recordFail('ytdlp', threshold: 6);
-    }
-
-    // 2) Correct-song fallback: find a real YouTube video id for this title and
-    // run the normal on-device cascade. Preferred over CC catalogues because
-    // Jamendo/Audius do fuzzy matching and can return a different track.
+    // 1) Chasse par titre ON-DEVICE d'abord : le worker (ou la recherche
+    // YouTube de l'appareil) trouve l'identifiant de la bonne vidéo, puis la
+    // cascade complète (visionos, explode, saavn…) la résout depuis l'IP du
+    // téléphone. L'ordre importe : le relay (PC éteint + cloud bot-checké)
+    // partait en premier et pouvait faire perdre 80 s avant même la première
+    // vraie tentative.
     final ytId = await _findYoutubeIdForTitle(title, cleanArtist);
     if (ytId != null && ytId.isNotEmpty && !isMetadataSeedId(ytId)) {
       debugPrint(
@@ -2050,6 +2080,25 @@ static Future<String?> ensurePlayableUrl(
         await _cacheStreamUrl(videoId, viaYt);
         return viaYt;
       }
+    }
+
+    // 2) Relay (ytsearch1) en secours : il résout la chanson exacte quand la
+    // recherche ci-dessus n'a rien donné. Budget réduit à 60 s — le PC étant
+    // éteint en permanence, seul le relay cloud peut répondre, et il est
+    // bot-checké sur les nouveautés.
+    if (!avoidSources.contains('ytdlp') && !_isDown('ytdlp')) {
+      final relayUrl = await _quiet(
+        _getYtDlpStreamUrl(videoId, title: title, artist: cleanArtist)
+            .timeout(const Duration(seconds: 60)),
+      );
+      if (relayUrl != null && relayUrl.isNotEmpty) {
+        _recordOk('ytdlp');
+        debugPrint('StreamExtraction: seed $videoId streamed via ytdlp');
+        isSaavnCache[videoId] = false;
+        await _cacheStreamUrl(videoId, relayUrl);
+        return relayUrl;
+      }
+      _recordFail('ytdlp', threshold: 6);
     }
 
     // 3) Last resort only: CC/catalogue sources. Fast but fuzzy — they may
@@ -2198,6 +2247,20 @@ static Future<String?> ensurePlayableUrl(
     final geoClosed =
         geoSwapPossible && await PlayabilityGeoService.isClosedHere(videoId);
     final attempts = <(String, Future<String?>)>[
+      // Résolveur on-device (IP résidentielle du téléphone) : la page watch
+      // donne le visitorData, le player VISIONOS renvoie une url directe.
+      // C'est la voie qui ne dépend NI du PC NI d'un relay cloud — elle part
+      // en premier parce qu'elle coûte ~2 requêtes et n'est jamais
+      // bot-checkée depuis une IP de particulier.
+      if (!avoidSources.contains('visionos') && !_isDown('visionos'))
+        (
+          'visionos',
+          _quiet(_youtubeSlot(
+              () => YtInnertubeResolver.resolve(videoId,
+                  preferLowBitrate: lowBitrate),
+              timeout: const Duration(seconds: 20),
+              priority: priority))
+        ),
       if (!avoidSources.contains('explode') && !_isDown('explode'))
         (
           'explode',
@@ -2393,6 +2456,7 @@ static Future<String?> ensurePlayableUrl(
   /// Les branches par TITRE (saavn, jamendo, audius, deezer) en sont exclues :
   /// elles trouvent le morceau chez un autre distributeur.
   static const Set<String> _byIdResolvers = {
+    'visionos',
     'explode',
     'innertube',
     'ytmusic',

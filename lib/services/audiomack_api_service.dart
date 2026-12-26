@@ -109,41 +109,75 @@ class AudiomackApiService {
   final http.Client _client = http.Client();
 
   Future<List<AudiomackTrack>> searchTracks(String query, {int limit = 20}) async {
-    try {
-      final uri = Uri.parse('$_base/search').replace(queryParameters: {
+    // Audiomack's public API requires a consumer key; try known endpoint shapes.
+    // If all fail (401/1003/blocked), return [] so other sources still work.
+    final attempts = <Uri>[
+      Uri.parse('$_base/search').replace(queryParameters: {
         'q': query,
-        'show': 'music',
+        'show': 'songs',
+        'sort': 'popular',
         'limit': '$limit',
         'page': '1',
-      });
-      final res = await _client
-          .get(uri, headers: const {
-            'User-Agent': 'Tunefy/3.9.0 (Android)',
-            'Accept': 'application/json',
-          })
-          .timeout(_timeout);
-      if (res.statusCode != 200) return [];
-      final body = jsonDecode(res.body);
-      final results = (body is Map ? body['results'] : null);
-      // results can be a list or a map with sections (songs/tracks)
-      List list = const [];
-      if (results is List) {
-        list = results;
-      } else if (results is Map) {
-        final songs = results['songs'] ?? results['tracks'] ?? results['music'];
-        if (songs is List) list = songs;
-      } else if (body is Map && body['data'] is List) {
-        list = body['data'] as List;
+      }),
+      Uri.parse('$_base/search/music').replace(queryParameters: {
+        'q': query,
+        'limit': '$limit',
+        'page': '1',
+      }),
+      Uri.parse('$_base/search').replace(queryParameters: {
+        'q': query,
+        'show': 'music',
+        'type': 'songs',
+        'limit': '$limit',
+      }),
+    ];
+    const headers = {
+      'User-Agent':
+          'Mozilla/5.0 (Linux; Android 13; SM-G970U) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36',
+      'Accept': 'application/json',
+      'Origin': 'https://audiomack.com',
+      'Referer': 'https://audiomack.com/',
+    };
+    for (final uri in attempts) {
+      try {
+        final res = await _client.get(uri, headers: headers).timeout(_timeout);
+        if (res.statusCode != 200) continue;
+        final body = jsonDecode(res.body);
+        // Reject explicit API error payloads (e.g. errorcode 1003 invalid consumer key)
+        if (body is Map && (body['errorcode'] != null || body['error'] != null)) {
+          debugPrint('AUDIOMACK api error ${uri.path} :: ${body['errorcode'] ?? body['error']}');
+          continue;
+        }
+        final results = (body is Map ? body['results'] : null);
+        List list = const [];
+        if (results is List) {
+          list = results;
+        } else if (results is Map) {
+          final songs = results['songs'] ?? results['tracks'] ?? results['music'];
+          if (songs is List) list = songs;
+          // sometimes nested as {results: {most_relevant: [...]}}
+          if (list.isEmpty) {
+            for (final v in results.values) {
+              if (v is List && v.isNotEmpty) {
+                list = v;
+                break;
+              }
+            }
+          }
+        } else if (body is Map && body['data'] is List) {
+          list = body['data'] as List;
+        }
+        final tracks = list
+            .whereType<Map>()
+            .map((e) => AudiomackTrack.fromJson(Map<String, dynamic>.from(e)))
+            .where((t) => t.title.isNotEmpty)
+            .toList();
+        if (tracks.isNotEmpty) return tracks;
+      } catch (e) {
+        debugPrint('AUDIOMACK search fail ${uri.path} :: $e');
       }
-      return list
-          .whereType<Map>()
-          .map((e) => AudiomackTrack.fromJson(Map<String, dynamic>.from(e)))
-          .where((t) => t.title.isNotEmpty)
-          .toList();
-    } catch (e) {
-      debugPrint('AUDIOMACK search fail :: $e');
-      return [];
     }
+    return [];
   }
 
   Future<List<AudiomackTrack>> trending({int limit = 20}) async {

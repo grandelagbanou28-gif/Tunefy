@@ -96,17 +96,28 @@ class BoomplayApiService {
   final http.Client _client = http.Client();
 
   static const Map<String, String> _headers = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+    'User-Agent':
+        'Mozilla/5.0 (Linux; Android 13; SM-G970U) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36',
     'Accept': 'application/json, text/plain, */*',
+    'Accept-Language': 'en-US,en;q=0.9,fr;q=0.8',
     'Referer': 'https://www.boomplay.com/',
+    'Origin': 'https://www.boomplay.com',
+    'X-Requested-With': 'XMLHttpRequest',
   };
 
   Future<List<BoomplayTrack>> searchTracks(String query, {int limit = 20}) async {
-    // Try a couple of known web endpoints; first one that yields results wins.
+    // Try known web endpoints; first one that yields results wins.
+    // Note: Boomplay may return Cloudflare challenge HTML on some networks.
     final attempts = <Uri>[
       Uri.parse('https://www.boomplay.com/webapi/search/searchMore').replace(queryParameters: {
         'query': query,
         'type': '1', // songs
+        'pageNo': '1',
+        'pageSize': '$limit',
+      }),
+      Uri.parse('https://www.boomplay.com/webapi/search/search').replace(queryParameters: {
+        'query': query,
+        'type': '1',
         'pageNo': '1',
         'pageSize': '$limit',
       }),
@@ -122,7 +133,13 @@ class BoomplayApiService {
       try {
         final res = await _client.get(uri, headers: _headers).timeout(_timeout);
         if (res.statusCode != 200) continue;
-        final body = jsonDecode(res.body);
+        final ct = (res.headers['content-type'] ?? '').toLowerCase();
+        final bodyStr = res.body.trimLeft();
+        if (!ct.contains('json') && bodyStr.startsWith('<')) {
+          debugPrint('BOOMPLAY non-json (blocked/challenge) ${uri.host}');
+          continue;
+        }
+        final body = jsonDecode(bodyStr);
         final list = _extractList(body);
         final tracks = list
             .whereType<Map>()
