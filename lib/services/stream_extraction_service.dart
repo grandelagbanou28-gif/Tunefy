@@ -1936,6 +1936,10 @@ static Future<String?> ensurePlayableUrl(
         report[entry.key] = 'à réessayer';
       }
     }
+    // Auto-adaptation : version du playbook distant en service (mise à jour
+    // par simple git push, sans rebuild d'APK).
+    report['playbook'] = 'v${YtInnertubeResolver.playbookVersion} · '
+        '${YtInnertubeResolver.playbookSource}';
     return report;
   }
 

@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-26",
+  "note": "Playbook d'adaptation YouTube de Tunefy. Toute modification + git push met à jour tous les APK SANS rebuild (fetch jsDelivr -> raw GitHub -> cache local -> défauts intégrés, TTL 6h). player.presets = ordre d'essai des clients InnerTube (rotation automatique si un preset échoue). page.* = patterns d'extraction de la page watch (à remplacer si YouTube renomme un champ). search.videoRendererPattern = parsing de la page de résultats.",
+  "player": {
+    "presets": [
+      {
+        "name": "visionos",
+        "clientName": "VISIONOS",
+        "clientVersion": "1.02",
+        "deviceMake": "Apple",
+        "deviceModel": "RealityDevice17,1",
+        "osName": "visionOS",
+        "osVersion": "26.5.23O471",
+        "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+      }
+    ],
+    "apiKey": "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
+  },
+  "page": {
+    "visitorDataPatterns": ["\"visitorData\":\"([^\"]+)\""],
+    "apiKeyPatterns": ["\"INNERTUBE_API_KEY\":\"([^\"]+)\""],
+    "glPatterns": ["\"GL\":\"([A-Z]{2})\""],
+    "hlPatterns": ["\"HL\":\"([a-zA-Z-]+)\""]
+  },
+  "search": {
+    "videoRendererPattern": "\"videoRenderer\":\\{\"videoId\":\"([A-Za-z0-9_-]{11})\"[\\s\\S]*?\"title\":\\{\"runs\":\\[\\{\"text\":\"((?:[^\"\\\\]|\\\\.)*)\""
+  }
+}
